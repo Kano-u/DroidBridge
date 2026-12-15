@@ -186,6 +186,14 @@
     <string name="mcp_permission_android">安卓控制</string>
     <string name="mcp_permission_automation">自动化</string>
     <string name="mcp_permission_task_control">任务</string>
+    <string name="mcp_permission_context_desc">查看设备状态、运行就绪与能力</string>
+    <string name="mcp_permission_filesystem_desc">读取、写入、管理、压缩和下载文件</string>
+    <string name="mcp_permission_command_desc">以受支持的身份运行 shell 命令</string>
+    <string name="mcp_permission_network_desc">查看网络、诊断连接、抓取流量</string>
+    <string name="mcp_permission_visual_desc">观察屏幕、截图、点击、输入文字和按键</string>
+    <string name="mcp_permission_android_desc">查看应用包、启动应用、读写剪贴板、读取通知</string>
+    <string name="mcp_permission_automation_desc">列出、编辑、启用、删除和运行自动化</string>
+    <string name="mcp_permission_task_control_desc">列出、查看、等待和取消任务</string>
     <string name="mcp_chatgpt_connection">ChatGPT 连接</string>
     <string name="mcp_enable">启用</string>
     <string name="mcp_endpoint">端点</string>

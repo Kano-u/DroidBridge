@@ -27,6 +27,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -533,10 +534,14 @@ private fun TokenEditorDialog(
                             },
                             modifier = Modifier.testTag("mcp:permission:$permission"),
                         )
-                        Text(
-                            permissionLabel(permission),
-                            modifier = Modifier.padding(top = 12.dp),
-                        )
+                        Column(modifier = Modifier.padding(top = 8.dp)) {
+                            Text(permissionLabel(permission))
+                            Text(
+                                permissionDescription(permission),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }
@@ -565,6 +570,20 @@ private fun permissionLabel(name: String): String = stringResource(
         "android" -> R.string.mcp_permission_android
         "automation" -> R.string.mcp_permission_automation
         else -> R.string.mcp_permission_task_control
+    },
+)
+
+@Composable
+private fun permissionDescription(name: String): String = stringResource(
+    when (name) {
+        "context" -> R.string.mcp_permission_context_desc
+        "filesystem" -> R.string.mcp_permission_filesystem_desc
+        "command" -> R.string.mcp_permission_command_desc
+        "network" -> R.string.mcp_permission_network_desc
+        "visual" -> R.string.mcp_permission_visual_desc
+        "android" -> R.string.mcp_permission_android_desc
+        "automation" -> R.string.mcp_permission_automation_desc
+        else -> R.string.mcp_permission_task_control_desc
     },
 )
 

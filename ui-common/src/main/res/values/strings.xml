@@ -189,6 +189,14 @@
     <string name="mcp_permission_android">Android controls</string>
     <string name="mcp_permission_automation">Automations</string>
     <string name="mcp_permission_task_control">Tasks</string>
+    <string name="mcp_permission_context_desc">Device status, Runtime readiness and capabilities</string>
+    <string name="mcp_permission_filesystem_desc">Read, write, manage, archive and download files</string>
+    <string name="mcp_permission_command_desc">Run shell commands with a supported user</string>
+    <string name="mcp_permission_network_desc">Inspect networks, diagnose connections and capture traffic</string>
+    <string name="mcp_permission_visual_desc">Observe the screen, screenshot, tap, type and press keys</string>
+    <string name="mcp_permission_android_desc">Inspect packages, launch apps, clipboard and notifications</string>
+    <string name="mcp_permission_automation_desc">List, edit, enable, delete and run automations</string>
+    <string name="mcp_permission_task_control_desc">List, inspect, wait for and cancel tasks</string>
     <string name="mcp_chatgpt_connection">ChatGPT connection</string>
     <string name="mcp_enable">Enable</string>
     <string name="mcp_endpoint">Endpoint</string>
