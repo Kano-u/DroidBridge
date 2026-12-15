@@ -1,6 +1,7 @@
 package com.droidbridge.ui.product.automation
 
 import com.droidbridge.ui.product.runtime.PublicCalls
+import com.droidbridge.ui.product.mcp.McpTokenView
 import com.droidbridge.ui.product.runtime.PublicError
 import com.droidbridge.ui.product.runtime.PublicResult
 import java.util.UUID
@@ -30,6 +31,8 @@ data class AutomationRow(
     val updatedAt: String,
     val lastExecution: AutomationExecutionRow?,
     val trigger: JsonObject? = null,
+    /** Local token that owns this Automation; null means the system/local app. */
+    val ownerTokenId: String? = null,
 )
 
 /** One saved definition with its newest executions first. */
@@ -37,6 +40,7 @@ data class AutomationDetail(val automation: JsonObject, val history: List<Automa
     val automationId: String get() = automation.getValue("automation_id").jsonPrimitive.content
     val revision: Long get() = requireNotNull(automation.getValue("revision").jsonPrimitive.longOrNull)
     val enabled: Boolean get() = automation.getValue("enabled").jsonPrimitive.content.toBooleanStrict()
+    val ownerTokenId: String? get() = automation["owner_token_id"]?.jsonPrimitive?.contentOrNull
 }
 
 data class BulkDeleteOutcome(val deleted: Int, val failed: Int)
@@ -45,6 +49,7 @@ data class BulkDeleteOutcome(val deleted: Int, val failed: Int)
 class AutomationRepository(
     submit: suspend (ByteArray) -> ByteArray,
     requestIds: () -> String = { UUID.randomUUID().toString() },
+    private val loadTokens: suspend () -> List<McpTokenView> = { emptyList() },
 ) {
     private val calls = PublicCalls(submit, requestIds)
 
@@ -61,6 +66,7 @@ class AutomationRepository(
                         revision = requireNotNull(row.getValue("revision").jsonPrimitive.longOrNull),
                         updatedAt = row.string("updated_at"),
                         lastExecution = row["last_execution"]?.jsonObject?.let(::execution),
+                        ownerTokenId = row["owner_token_id"]?.jsonPrimitive?.contentOrNull,
                     )
                 },
             )
@@ -86,6 +92,16 @@ class AutomationRepository(
         call("run", buildJsonObject { put("automation_id", automationId) })
 
     suspend fun save(input: JsonObject): PublicResult<JsonObject> = call("save", input)
+
+    /** Local management only: list local tokens (for owner display and reassignment). */
+    suspend fun tokens(): List<McpTokenView> = loadTokens()
+
+    /** Local management only: reassign an Automation owned by a missing token to an active token. */
+    suspend fun reassignOwner(automationId: String, ownerTokenId: String): PublicResult<JsonObject> =
+        call("reassign_owner", buildJsonObject {
+            put("automation_id", automationId)
+            put("owner_token_id", ownerTokenId)
+        })
 
     suspend fun setEnabled(automationId: String, revision: Long, enabled: Boolean): PublicResult<JsonObject> =
         call("set_enabled", buildJsonObject {

@@ -4,9 +4,9 @@
 //! where no App can read it. Remote access keeps only hashes of its PIN and tokens.
 
 use base64::Engine as _;
-use contract::ErrorCode;
+use contract::{ErrorCode, UuidV4};
 use domain::DomainError;
-use runtime::{OAuthPersistence, OAuthRecords, RemoteAccessConfig};
+use runtime::{OAuthPersistence, OAuthRecords, RemoteAccessConfig, ToolPermissions};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -20,18 +20,77 @@ const MCP_FILE: &str = "mcp.json";
 const TUNNEL_FILE: &str = "tunnel.json";
 const REMOTE_FILE: &str = "remote.json";
 const SCHEMA_VERSION: u32 = 1;
+const MCP_SCHEMA_VERSION: u32 = 2;
 const TOKEN_BYTES: usize = 32;
 const MAX_API_KEY_BYTES: usize = 512;
 const MAX_SETTINGS_BYTES: u64 = 4_096;
+const MAX_MCP_BYTES: u64 = 64 * 1024;
+pub(crate) const MAX_MCP_TOKENS: usize = 32;
 /// Room for the approved clients and grants the authorization server keeps at most.
 const MAX_REMOTE_BYTES: u64 = 64 * 1024;
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct McpTokenSettings {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) enabled: bool,
+    pub(crate) permissions: ToolPermissions,
+    pub(crate) token: String,
+}
+
+impl McpTokenSettings {
+    fn valid(&self) -> bool {
+        valid_uuid_v4(&self.id)
+            && valid_token_name(&self.name)
+            && valid_token(&self.token)
+    }
+
+    pub(crate) fn metadata(&self) -> serde_json::Value {
+        serde_json::json!({
+            "id": self.id,
+            "name": self.name,
+            "enabled": self.enabled,
+            "permissions": self.permissions,
+        })
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct McpSettings {
     schema_version: u32,
     pub(crate) enabled: bool,
-    pub(crate) token: String,
+    pub(crate) tokens: Vec<McpTokenSettings>,
+}
+
+impl McpSettings {
+    pub(crate) fn valid(&self) -> bool {
+        if self.schema_version != MCP_SCHEMA_VERSION || self.tokens.len() > MAX_MCP_TOKENS {
+            return false;
+        }
+        let mut ids = std::collections::HashSet::new();
+        let mut secrets = std::collections::HashSet::new();
+        self.tokens.iter().all(|token| {
+            token.valid()
+                && ids.insert(token.id.as_str())
+                && secrets.insert(token.token.as_str())
+        })
+    }
+
+    fn fresh(enabled: bool) -> Result<Self, DomainError> {
+        Ok(Self {
+            schema_version: MCP_SCHEMA_VERSION,
+            enabled,
+            tokens: vec![McpTokenSettings {
+                id: new_uuid_v4()?,
+                name: "Default".to_owned(),
+                enabled: true,
+                permissions: ToolPermissions::all(),
+                token: new_token()?,
+            }],
+        })
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -175,24 +234,37 @@ impl SettingsStore {
         }
     }
 
-    /// The committed MCP settings; a first read commits MCP disabled with a fresh token.
+    /// The committed MCP settings. A missing file or an older schema is replaced by MCP v2
+    /// settings with a fresh Default token, keeping only the global enabled switch.
     pub(crate) fn mcp(&self) -> Result<McpSettings, DomainError> {
-        match read_settings::<McpSettings>(&self.base.join(MCP_FILE))? {
-            Some(settings)
-                if settings.schema_version == SCHEMA_VERSION && valid_token(&settings.token) =>
+        let path = self.base.join(MCP_FILE);
+        match read_bounded::<serde_json::Value>(&path, MAX_MCP_BYTES)? {
+            Some(value)
+                if value.get("schema_version").and_then(|value| value.as_u64())
+                    == Some(u64::from(MCP_SCHEMA_VERSION)) =>
             {
+                let settings: McpSettings = serde_json::from_value(value).map_err(|_| {
+                    DomainError::new(ErrorCode::IoError, "MCP settings are invalid")
+                })?;
+                if !settings.valid() {
+                    return Err(DomainError::new(
+                        ErrorCode::IoError,
+                        "MCP settings are invalid",
+                    ));
+                }
                 Ok(settings)
             }
-            Some(_) => Err(DomainError::new(
-                ErrorCode::IoError,
-                "MCP settings are invalid",
-            )),
+            Some(value) => {
+                let enabled = value
+                    .get("enabled")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false);
+                let settings = McpSettings::fresh(enabled)?;
+                self.commit_mcp(&settings)?;
+                Ok(settings)
+            }
             None => {
-                let settings = McpSettings {
-                    schema_version: SCHEMA_VERSION,
-                    enabled: false,
-                    token: new_token()?,
-                };
+                let settings = McpSettings::fresh(false)?;
                 self.commit_mcp(&settings)?;
                 Ok(settings)
             }
@@ -273,6 +345,33 @@ fn valid_token(value: &str) -> bool {
     base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(value)
         .is_ok_and(|bytes| bytes.len() == TOKEN_BYTES)
+}
+
+pub(crate) fn valid_token_name(value: &str) -> bool {
+    let count = value.chars().count();
+    value == value.trim() && (1..=64).contains(&count)
+}
+
+fn valid_uuid_v4(value: &str) -> bool {
+    UuidV4::parse(value.to_owned()).is_ok_and(|parsed| parsed.as_str() == value)
+}
+
+pub(crate) fn new_uuid_v4() -> Result<String, DomainError> {
+    let mut bytes = [0_u8; 16];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut source| source.read_exact(&mut bytes))
+        .map_err(|error| DomainError::os(ErrorCode::IoError, "cannot read random bytes", &error))?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    ))
 }
 
 /// `tunnel_` followed by 32 lowercase ASCII letters or digits.

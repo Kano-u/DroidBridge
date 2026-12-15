@@ -280,6 +280,7 @@ fn automation() -> Automation {
     Automation {
         automation_id: uuid(0x5000_0000, 1),
         name: "interpreter".to_owned(),
+        owner_token_id: None,
         enabled: true,
         trigger: AutomationTrigger::Event {
             name: "runtime.ready".to_owned(),

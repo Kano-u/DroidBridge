@@ -162,6 +162,7 @@ fn realistic_baseline() -> CanonicalState {
         automation: Automation {
             automation_id: automation_id.clone(),
             name: "fixture-history".to_owned(),
+            owner_token_id: None,
             enabled: true,
             trigger: AutomationTrigger::Interval { every_ms: 60_000 },
             action: AutomationAction::Delay { duration_ms: 1 },
@@ -208,6 +209,7 @@ fn fixture_automation(index: u64) -> StoredAutomation {
         automation: Automation {
             automation_id: id,
             name: format!("fixture-{index}"),
+            owner_token_id: None,
             enabled: true,
             trigger: AutomationTrigger::Interval { every_ms: 60_000 },
             action: AutomationAction::Delay { duration_ms: 1 },

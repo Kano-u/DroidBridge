@@ -21,6 +21,14 @@
         "name": {
           "type": "string"
         },
+        "owner_token_id": {
+          "description": "Creating local token id, or null for a full/system caller. A legacy record\nupgraded without this field carries an empty id and is treated as Missing.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": ""
+        },
         "revision": {
           "type": "integer",
           "format": "uint64",
@@ -2409,6 +2417,22 @@
           },
           "additionalProperties": false
         },
+        "AutomationReassignOwnerInput": {
+          "type": "object",
+          "properties": {
+            "automation_id": {
+              "$ref": "#/$defs/UuidV4"
+            },
+            "owner_token_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "automation_id",
+            "owner_token_id"
+          ]
+        },
         "AutomationRunInput": {
           "type": "object",
           "properties": {
@@ -4219,6 +4243,22 @@
                     "action",
                     "input"
                   ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "action": {
+                      "type": "string",
+                      "const": "reassign_owner"
+                    },
+                    "input": {
+                      "$ref": "#/$defs/AutomationReassignOwnerInput"
+                    }
+                  },
+                  "required": [
+                    "action",
+                    "input"
+                  ]
                 }
               ],
               "required": [
@@ -5810,6 +5850,14 @@
             "name": {
               "type": "string"
             },
+            "owner_token_id": {
+              "description": "Creating local token id, or null for a full/system caller. A legacy record\nupgraded without this field carries an empty id and is treated as Missing.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": ""
+            },
             "revision": {
               "type": "integer",
               "format": "uint64",
@@ -7232,6 +7280,12 @@
             "name": {
               "type": "string"
             },
+            "owner_token_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "revision": {
               "type": "integer",
               "format": "uint64",
@@ -7253,6 +7307,1400 @@
         "UuidV4": {
           "type": "string",
           "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        }
+      }
+    },
+    "result.automation.reassign_owner": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "Automation",
+      "type": "object",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/AutomationAction"
+        },
+        "automation_id": {
+          "$ref": "#/$defs/UuidV4"
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "owner_token_id": {
+          "description": "Creating local token id, or null for a full/system caller. A legacy record\nupgraded without this field carries an empty id and is treated as Missing.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": ""
+        },
+        "revision": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "state": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ScalarValue"
+          }
+        },
+        "trigger": {
+          "$ref": "#/$defs/AutomationTrigger"
+        },
+        "updated_at": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "automation_id",
+        "name",
+        "enabled",
+        "trigger",
+        "action",
+        "state",
+        "revision",
+        "created_at",
+        "updated_at"
+      ],
+      "$defs": {
+        "AndroidClipboardInput": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "operation": {
+                  "type": "string",
+                  "const": "read"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "operation": {
+                  "type": "string",
+                  "const": "write"
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "text"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "operation": {
+                  "type": "string",
+                  "const": "clear"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation"
+              ]
+            }
+          ]
+        },
+        "AndroidLaunchInput": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "operation": {
+                  "type": "string",
+                  "const": "package"
+                },
+                "package_name": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "package_name"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "class_name": {
+                  "type": "string"
+                },
+                "operation": {
+                  "type": "string",
+                  "const": "component"
+                },
+                "package_name": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "package_name",
+                "class_name"
+              ]
+            }
+          ]
+        },
+        "AutomationAction": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "on_failure": {
+                  "description": "`stop` (default) ends the execution as failed; `continue` records the failure for a\nlater `result` condition and goes on.",
+                  "$ref": "#/$defs/AutomationStepFailure"
+                },
+                "type": {
+                  "type": "string",
+                  "const": "call"
+                }
+              },
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "tool": {
+                      "type": "string",
+                      "const": "filesystem"
+                    }
+                  },
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "action": {
+                          "type": "string",
+                          "const": "manage"
+                        },
+                        "args": {
+                          "$ref": "#/$defs/FilesystemManageInput"
+                        }
+                      },
+                      "required": [
+                        "action",
+                        "args"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "action": {
+                          "type": "string",
+                          "const": "download"
+                        },
+                        "args": {
+                          "$ref": "#/$defs/FilesystemDownloadInput"
+                        }
+                      },
+                      "required": [
+                        "action",
+                        "args"
+                      ]
+                    }
+                  ],
+                  "required": [
+                    "tool"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tool": {
+                      "type": "string",
+                      "const": "command"
+                    }
+                  },
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "action": {
+                          "type": "string",
+                          "const": "run"
+                        },
+                        "args": {
+                          "$ref": "#/$defs/CommandRunInput"
+                        }
+                      },
+                      "required": [
+                        "action",
+                        "args"
+                      ]
+                    }
+                  ],
+                  "required": [
+                    "tool"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tool": {
+                      "type": "string",
+                      "const": "network"
+                    }
+                  },
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "action": {
+                          "type": "string",
+                          "const": "diagnose"
+                        },
+                        "args": {
+                          "$ref": "#/$defs/NetworkDiagnoseInput"
+                        }
+                      },
+                      "required": [
+                        "action",
+                        "args"
+                      ]
+                    }
+                  ],
+                  "required": [
+                    "tool"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tool": {
+                      "type": "string",
+                      "const": "visual"
+                    }
+                  },
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "action": {
+                          "type": "string",
+                          "const": "interact"
+                        },
+                        "args": {
+                          "$ref": "#/$defs/VisualInteractInput"
+                        }
+                      },
+                      "required": [
+                        "action",
+                        "args"
+                      ]
+                    },
+                    {
+                      "description": "Observes the screen when the step runs, finds the first node that matches, and acts on it\nthrough that fresh observation, so a saved Automation never holds a stale reference.",
+                      "type": "object",
+                      "properties": {
+                        "action": {
+                          "type": "string",
+                          "const": "element"
+                        },
+                        "args": {
+                          "$ref": "#/$defs/AutomationElementInput"
+                        }
+                      },
+                      "required": [
+                        "action",
+                        "args"
+                      ]
+                    }
+                  ],
+                  "required": [
+                    "tool"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "tool": {
+                      "type": "string",
+                      "const": "android"
+                    }
+                  },
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "action": {
+                          "type": "string",
+                          "const": "launch"
+                        },
+                        "args": {
+                          "$ref": "#/$defs/AndroidLaunchInput"
+                        }
+                      },
+                      "required": [
+                        "action",
+                        "args"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "action": {
+                          "type": "string",
+                          "const": "clipboard"
+                        },
+                        "args": {
+                          "$ref": "#/$defs/AndroidClipboardInput"
+                        }
+                      },
+                      "required": [
+                        "action",
+                        "args"
+                      ]
+                    }
+                  ],
+                  "required": [
+                    "tool"
+                  ]
+                }
+              ],
+              "required": [
+                "type"
+              ],
+              "unevaluatedProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "children": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/AutomationAction"
+                  },
+                  "maxItems": 64,
+                  "minItems": 1
+                },
+                "type": {
+                  "type": "string",
+                  "const": "sequence"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "children"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "condition": {
+                  "$ref": "#/$defs/AutomationCondition"
+                },
+                "else": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/AutomationAction"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "then": {
+                  "$ref": "#/$defs/AutomationAction"
+                },
+                "type": {
+                  "type": "string",
+                  "const": "conditional"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "condition",
+                "then"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "action": {
+                  "$ref": "#/$defs/AutomationAction"
+                },
+                "count": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "maximum": 1000,
+                  "minimum": 1
+                },
+                "delay_ms": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "default": 0,
+                  "maximum": 86400000,
+                  "minimum": 0
+                },
+                "type": {
+                  "type": "string",
+                  "const": "repeat"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "count",
+                "action"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "duration_ms": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "maximum": 86400000,
+                  "minimum": 1
+                },
+                "type": {
+                  "type": "string",
+                  "const": "delay"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "duration_ms"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string",
+                  "const": "set_state"
+                },
+                "value": {
+                  "$ref": "#/$defs/ScalarValue"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "key",
+                "value"
+              ]
+            }
+          ]
+        },
+        "AutomationCondition": {
+          "type": "object",
+          "properties": {
+            "key": {
+              "type": "string"
+            },
+            "operator": {
+              "$ref": "#/$defs/ConditionOperator"
+            },
+            "source": {
+              "$ref": "#/$defs/ConditionSource"
+            },
+            "value": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ScalarValue"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "source",
+            "key",
+            "operator"
+          ]
+        },
+        "AutomationElementInput": {
+          "type": "object",
+          "properties": {
+            "by": {
+              "description": "`text` and `description` match exactly, `text_contains` matches part of the text or the\ndescription, and `resource_id` matches the full id or the part after `:id/`.",
+              "$ref": "#/$defs/ElementMatch"
+            },
+            "operation": {
+              "$ref": "#/$defs/ElementOperation"
+            },
+            "text": {
+              "description": "The text to enter; required for `operation: text` and rejected otherwise.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "value": {
+              "type": "string",
+              "maxLength": 1024,
+              "minLength": 1
+            },
+            "wait_ms": {
+              "description": "How long to keep observing for the element before the step fails with NOT_FOUND.",
+              "type": "integer",
+              "format": "uint64",
+              "default": 10000,
+              "maximum": 60000,
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "operation",
+            "by",
+            "value"
+          ]
+        },
+        "AutomationStepFailure": {
+          "type": "string",
+          "enum": [
+            "stop",
+            "continue"
+          ]
+        },
+        "AutomationTrigger": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "at": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string",
+                  "const": "at"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "at"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "every_ms": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "maximum": 2592000000,
+                  "minimum": 60000
+                },
+                "type": {
+                  "type": "string",
+                  "const": "interval"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "every_ms"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "rrule": {
+                  "type": "string"
+                },
+                "timezone": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string",
+                  "const": "rrule"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "rrule",
+                "timezone"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "match": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": {
+                    "$ref": "#/$defs/ScalarValue"
+                  }
+                },
+                "name": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string",
+                  "const": "event"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "name"
+              ]
+            }
+          ]
+        },
+        "CommandRunInput": {
+          "type": "object",
+          "properties": {
+            "as_task": {
+              "description": "Return a task_id immediately. Poll task_control.get for the terminal state, then inspect result.state and result.exit_code.",
+              "type": "boolean",
+              "default": false
+            },
+            "command": {
+              "description": "The shell command, at most 32768 bytes of UTF-8. Every process it starts stays in its\nprocess group (setsid and setpgid fail with EPERM) and is stopped when the command exits,\ntimes out or is cancelled, background (`&`, `nohup`) ones included: nothing it starts\noutlives it.",
+              "type": "string"
+            },
+            "cwd": {
+              "description": "An absolute working directory, at most 4096 bytes of UTF-8.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "max_output_bytes": {
+              "description": "Maximum bytes collected for command output. Inspect stdout_truncated and stderr_truncated, and use returned references when present.",
+              "type": "integer",
+              "format": "uint64",
+              "default": 65536,
+              "maximum": 1048576,
+              "minimum": 1024
+            },
+            "run_as": {
+              "description": "Required execution identity. Choose app, shell or root according to the current capabilities; the result reports requested_run_as and actual_run_as.",
+              "$ref": "#/$defs/RunAs"
+            },
+            "stdin": {
+              "description": "Text written to the command's standard input, at most 65536 bytes of UTF-8.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "timeout_ms": {
+              "description": "The deadline in milliseconds, 30000 unless set: at most 150000 for app and shell and\n3600000 for root. At the deadline the command and every process it started are stopped.",
+              "type": "integer",
+              "format": "uint64",
+              "default": 30000,
+              "maximum": 3600000,
+              "minimum": 1000
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "command",
+            "run_as"
+          ]
+        },
+        "ConditionOperator": {
+          "type": "string",
+          "enum": [
+            "equals",
+            "not_equals",
+            "greater_than",
+            "less_than",
+            "exists"
+          ]
+        },
+        "ConditionSource": {
+          "oneOf": [
+            {
+              "type": "string",
+              "enum": [
+                "state",
+                "trigger"
+              ]
+            },
+            {
+              "description": "The outcome of the Call visited last in this execution: `succeeded`, `error_code` when it\nfailed, and `exit_code` when it ran a command.",
+              "type": "string",
+              "const": "result"
+            }
+          ]
+        },
+        "DnsRecordType": {
+          "type": "string",
+          "enum": [
+            "A",
+            "AAAA"
+          ]
+        },
+        "ElementMatch": {
+          "type": "string",
+          "enum": [
+            "text",
+            "text_contains",
+            "description",
+            "resource_id"
+          ]
+        },
+        "ElementOperation": {
+          "type": "string",
+          "enum": [
+            "tap",
+            "long_press",
+            "text"
+          ]
+        },
+        "FileTarget": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "$ref": "#/$defs/FileTargetType"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "value"
+          ]
+        },
+        "FileTargetType": {
+          "type": "string",
+          "enum": [
+            "path",
+            "content_uri"
+          ]
+        },
+        "FilesystemDownloadInput": {
+          "type": "object",
+          "properties": {
+            "destination": {
+              "$ref": "#/$defs/FileTarget"
+            },
+            "overwrite": {
+              "type": "boolean",
+              "default": false
+            },
+            "timeout_ms": {
+              "type": "integer",
+              "format": "uint64",
+              "default": 120000,
+              "maximum": 3600000,
+              "minimum": 1000
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "url",
+            "destination"
+          ]
+        },
+        "FilesystemManageInput": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "operation": {
+                  "type": "string",
+                  "const": "mkdir"
+                },
+                "parents": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "target": {
+                  "$ref": "#/$defs/FileTarget"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "target"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "destination": {
+                  "$ref": "#/$defs/FileTarget"
+                },
+                "operation": {
+                  "type": "string",
+                  "const": "copy"
+                },
+                "overwrite": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "recursive": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "source": {
+                  "$ref": "#/$defs/FileTarget"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "source",
+                "destination"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "destination": {
+                  "$ref": "#/$defs/FileTarget"
+                },
+                "operation": {
+                  "type": "string",
+                  "const": "move"
+                },
+                "overwrite": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "recursive": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "source": {
+                  "$ref": "#/$defs/FileTarget"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "source",
+                "destination"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "operation": {
+                  "type": "string",
+                  "const": "delete"
+                },
+                "recursive": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "target": {
+                  "$ref": "#/$defs/FileTarget"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "target"
+              ]
+            }
+          ]
+        },
+        "NetworkDiagnoseInput": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "test": {
+                  "type": "string",
+                  "const": "connectivity"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "test"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "record_type": {
+                  "$ref": "#/$defs/DnsRecordType",
+                  "default": "A"
+                },
+                "test": {
+                  "type": "string",
+                  "const": "dns"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "test",
+                "name"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "host": {
+                  "type": "string"
+                },
+                "port": {
+                  "type": "integer",
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 1
+                },
+                "test": {
+                  "type": "string",
+                  "const": "tcp"
+                },
+                "timeout_ms": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "default": 5000,
+                  "maximum": 60000,
+                  "minimum": 100
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "test",
+                "host",
+                "port"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "host": {
+                  "type": "string"
+                },
+                "port": {
+                  "type": "integer",
+                  "format": "uint16",
+                  "default": 443,
+                  "maximum": 65535,
+                  "minimum": 1
+                },
+                "server_name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "test": {
+                  "type": "string",
+                  "const": "tls"
+                },
+                "timeout_ms": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "default": 5000,
+                  "maximum": 60000,
+                  "minimum": 100
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "test",
+                "host"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "destination_ip": {
+                  "type": "string"
+                },
+                "test": {
+                  "type": "string",
+                  "const": "route"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "test",
+                "destination_ip"
+              ]
+            }
+          ]
+        },
+        "RunAs": {
+          "type": "string",
+          "enum": [
+            "app",
+            "shell",
+            "root"
+          ]
+        },
+        "ScalarValue": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "integer",
+              "format": "int64"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "UuidV4": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "VisualInteractInput": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "lease_id": {
+                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/UuidV4"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "node_ref": {
+                  "description": "Node reference returned by an observation that requested UI nodes.",
+                  "type": "string"
+                },
+                "operation": {
+                  "type": "string",
+                  "const": "tap"
+                },
+                "target": {
+                  "type": "string",
+                  "const": "node"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "target",
+                "node_ref"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "lease_id": {
+                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/UuidV4"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "observation_id": {
+                  "description": "Identifier from the observation used to choose these coordinates. Use a fresh observation if the reference is stale.",
+                  "$ref": "#/$defs/UuidV4"
+                },
+                "operation": {
+                  "type": "string",
+                  "const": "tap"
+                },
+                "target": {
+                  "type": "string",
+                  "const": "coordinate"
+                },
+                "x": {
+                  "description": "Horizontal coordinate in native display pixels: 0 <= x < display.width.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "y": {
+                  "description": "Vertical coordinate in native display pixels: 0 <= y < display.height.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "target",
+                "observation_id",
+                "x",
+                "y"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "lease_id": {
+                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/UuidV4"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "node_ref": {
+                  "description": "Node reference returned by an observation that requested UI nodes.",
+                  "type": "string"
+                },
+                "operation": {
+                  "type": "string",
+                  "const": "long_press"
+                },
+                "target": {
+                  "type": "string",
+                  "const": "node"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "target",
+                "node_ref"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "lease_id": {
+                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/UuidV4"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "observation_id": {
+                  "description": "Identifier from the observation used to choose these coordinates. Use a fresh observation if the reference is stale.",
+                  "$ref": "#/$defs/UuidV4"
+                },
+                "operation": {
+                  "type": "string",
+                  "const": "long_press"
+                },
+                "target": {
+                  "type": "string",
+                  "const": "coordinate"
+                },
+                "x": {
+                  "description": "Horizontal coordinate in native display pixels: 0 <= x < display.width.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "y": {
+                  "description": "Vertical coordinate in native display pixels: 0 <= y < display.height.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "target",
+                "observation_id",
+                "x",
+                "y"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "duration_ms": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "default": 300,
+                  "maximum": 10000,
+                  "minimum": 1
+                },
+                "from_x": {
+                  "description": "Horizontal coordinate in native display pixels.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "from_y": {
+                  "description": "Vertical coordinate in native display pixels.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "lease_id": {
+                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/UuidV4"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "observation_id": {
+                  "description": "Identifier from the observation used to choose the swipe coordinates.",
+                  "$ref": "#/$defs/UuidV4"
+                },
+                "operation": {
+                  "type": "string",
+                  "const": "swipe"
+                },
+                "to_x": {
+                  "description": "Horizontal coordinate in native display pixels.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "to_y": {
+                  "description": "Vertical coordinate in native display pixels.",
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "observation_id",
+                "from_x",
+                "from_y",
+                "to_x",
+                "to_y"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "lease_id": {
+                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/UuidV4"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "node_ref": {
+                  "description": "Optional editable node reference. Omit it to enter text into the focused editor; tap the editor first.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "observation_id": {
+                  "description": "Observation the focused editor was chosen from. MCP requires it when `node_ref` is omitted; input is refused when the foreground app is no longer the observed one.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/UuidV4"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "operation": {
+                  "type": "string",
+                  "const": "text"
+                },
+                "text": {
+                  "description": "Text to enter.",
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "text"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "key_code": {
+                  "description": "Android key code; 4 is Back and 224 is Wake Up.",
+                  "type": "integer",
+                  "format": "int32"
+                },
+                "lease_id": {
+                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/UuidV4"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "meta_state": {
+                  "type": "integer",
+                  "format": "int32",
+                  "default": 0
+                },
+                "observation_id": {
+                  "description": "Observation the key is meant for. MCP requires it except for Wake Up (224); input is refused when the foreground app is no longer the observed one.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/UuidV4"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "operation": {
+                  "type": "string",
+                  "const": "key"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "operation",
+                "key_code"
+              ]
+            }
+          ]
         }
       }
     },
@@ -7304,6 +8752,14 @@
         },
         "name": {
           "type": "string"
+        },
+        "owner_token_id": {
+          "description": "Creating local token id, or null for a full/system caller. A legacy record\nupgraded without this field carries an empty id and is treated as Missing.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": ""
         },
         "revision": {
           "type": "integer",
@@ -8690,6 +10146,14 @@
         },
         "name": {
           "type": "string"
+        },
+        "owner_token_id": {
+          "description": "Creating local token id, or null for a full/system caller. A legacy record\nupgraded without this field carries an empty id and is treated as Missing.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": ""
         },
         "revision": {
           "type": "integer",

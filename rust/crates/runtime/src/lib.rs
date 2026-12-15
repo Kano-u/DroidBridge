@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod access;
 mod android;
 mod automation;
 mod automation_engine;
@@ -26,6 +27,7 @@ mod visual_input;
 mod visual_text;
 mod visual_wire;
 
+pub use access::*;
 pub use android::*;
 pub use automation::*;
 pub use automation_engine::*;

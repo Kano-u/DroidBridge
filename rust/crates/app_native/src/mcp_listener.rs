@@ -10,11 +10,15 @@ use jni::{
 };
 use runtime::{
     MCP_DEBUG_PORT, MCP_STABLE_PORT, McpArtifactReply, McpFacade, McpHost, McpListener, PortFuture,
+    TokenDirectory, TokenEntry, ToolPermissions,
 };
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use contract::UuidV4;
+use serde::Deserialize;
 use serde_json::Value;
 use std::{
     ptr,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 use tokio::sync::{Semaphore, oneshot};
@@ -26,6 +30,12 @@ const MAX_HOST_CALLS: usize = 16;
 const HOST_SLOT_WAIT: Duration = Duration::from_secs(10);
 
 static LISTENER: Mutex<Option<McpListener>> = Mutex::new(None);
+static TOKEN_DIRECTORY: OnceLock<TokenDirectory> = OnceLock::new();
+
+/// The process-wide token directory shared by the listener and the RuntimeCore.
+pub(crate) fn token_directory() -> TokenDirectory {
+    TOKEN_DIRECTORY.get_or_init(TokenDirectory::default).clone()
+}
 
 /// The Kotlin HostController, which submits to the APK Runtime.
 pub(crate) struct KotlinMcpHost {
@@ -254,17 +264,64 @@ fn listener_slot() -> Result<std::sync::MutexGuard<'static, Option<McpListener>>
         .map_err(|_| DomainError::new(ErrorCode::InternalError, "MCP listener slot is unavailable"))
 }
 
-fn start_listener(port: jint, token: String, product_version: String) -> Result<(), DomainError> {
+#[derive(Deserialize)]
+struct WireToken {
+    id: String,
+    name: String,
+    enabled: bool,
+    permissions: ToolPermissions,
+    token: String,
+}
+
+fn parse_tokens(raw: &str) -> Result<Vec<TokenEntry>, DomainError> {
+    let wire: Vec<WireToken> = serde_json::from_str(raw)
+        .map_err(|_| DomainError::invalid("token settings are invalid"))?;
+    if wire.len() > 32 {
+        return Err(DomainError::invalid("token count is invalid"));
+    }
+    let mut ids = std::collections::HashSet::new();
+    let mut secrets = std::collections::HashSet::new();
+    let mut entries = Vec::with_capacity(wire.len());
+    for item in wire {
+        if UuidV4::parse(&item.id).is_err()
+            || item.name.is_empty()
+            || item.name.chars().count() > 64
+            || item.name.trim() != item.name
+            || item.token.len() != 43
+            || URL_SAFE_NO_PAD
+                .decode(item.token.as_bytes())
+                .map(|bytes| bytes.len() != 32)
+                .unwrap_or(true)
+            || !ids.insert(item.id.clone())
+            || !secrets.insert(item.token.clone())
+        {
+            return Err(DomainError::invalid("token settings are invalid"));
+        }
+        entries.push(TokenEntry {
+            id: item.id,
+            name: item.name,
+            enabled: item.enabled,
+            permissions: item.permissions,
+            token: item.token,
+        });
+    }
+    Ok(entries)
+}
+
+fn start_listener(port: jint, tokens: String, product_version: String) -> Result<(), DomainError> {
     let port = u16::try_from(port)
         .ok()
         .filter(|port| *port == MCP_STABLE_PORT || *port == MCP_DEBUG_PORT)
         .ok_or_else(|| DomainError::invalid("MCP port is not a build endpoint"))?;
+    let entries = parse_tokens(&tokens)?;
     let mut slot = listener_slot()?;
     if let Some(previous) = slot.take() {
         previous.stop();
     }
+    let directory = token_directory();
+    directory.replace(entries);
     let facade = kotlin_facade(product_version)?;
-    *slot = Some(McpListener::start(port, token, facade)?);
+    *slot = Some(McpListener::start(port, directory, facade)?);
     Ok(())
 }
 
@@ -274,15 +331,15 @@ pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime
     mut env: EnvUnowned,
     _class: JClass,
     port: jint,
-    token: JString,
+    tokens: JString,
     product_version: JString,
 ) -> jboolean {
     match env
         .with_env(|owned| -> jni::errors::Result<jboolean> {
             initialize_host_bridge(owned)?;
-            let token = token.mutf8_chars(owned)?.to_str().into_owned();
+            let tokens = tokens.mutf8_chars(owned)?.to_str().into_owned();
             let product_version = product_version.mutf8_chars(owned)?.to_str().into_owned();
-            Ok(if start_listener(port, token, product_version).is_ok() {
+            Ok(if start_listener(port, tokens, product_version).is_ok() {
                 JNI_TRUE
             } else {
                 JNI_FALSE
@@ -295,19 +352,18 @@ pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime
     }
 }
 
-/// Replaces the accepted bearer token; the next admitted request sees only the new token.
+/// Replaces the whole accepted token directory; the next request sees the new permissions.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime_nativeMcpSetToken(
+pub extern "system" fn Java_com_droidbridge_standalone_runtimehost_NativeRuntime_nativeMcpSetTokens(
     mut env: EnvUnowned,
     _class: JClass,
-    token: JString,
+    tokens: JString,
 ) -> jboolean {
     match env
         .with_env(|owned| -> jni::errors::Result<jboolean> {
-            let token = token.mutf8_chars(owned)?.to_str().into_owned();
-            let updated = listener_slot().and_then(|slot| match slot.as_ref() {
-                Some(listener) => listener.set_token(token),
-                None => Ok(()),
+            let tokens = tokens.mutf8_chars(owned)?.to_str().into_owned();
+            let updated = parse_tokens(&tokens).map(|entries| {
+                token_directory().replace(entries);
             });
             Ok(if updated.is_ok() { JNI_TRUE } else { JNI_FALSE })
         })

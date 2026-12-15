@@ -1,5 +1,6 @@
 package com.droidbridge.ui.automation
 
+import com.droidbridge.ui.product.mcp.McpTokenView
 import com.droidbridge.ui.product.runtime.PublicError
 import com.droidbridge.ui.product.runtime.PublicResult
 import androidx.lifecycle.ViewModel
@@ -116,6 +117,8 @@ data class AutomationDetailUiState(
     val runError: PublicError? = null,
     val deleteDialog: Boolean = false,
     val deleted: Boolean = false,
+    val tokens: List<McpTokenView> = emptyList(),
+    val reassignDialog: Boolean = false,
 ) {
     /** The template this Automation is editable as, or null when only an AI can change it. */
     val plan: AutomationPlan? get() = detail?.let { AutomationPlans.decode(it.automation) }
@@ -165,6 +168,27 @@ class AutomationDetailViewModel(
 
     fun consumeLeave() = mutableState.update { it.copy(deleted = false, loadError = null) }
 
+    fun requestReassign() = mutableState.update { it.copy(reassignDialog = true) }
+
+    fun dismissReassign() = mutableState.update { it.copy(reassignDialog = false) }
+
+    /** Reassigns an Automation whose owner token is missing to one currently enabled token. */
+    fun reassign(ownerTokenId: String) {
+        val detail = state.value.detail ?: return
+        viewModelScope.launch {
+            when (val result = repository.reassignOwner(detail.automationId, ownerTokenId)) {
+                is PublicResult.Success -> {
+                    mutableState.update { it.copy(reassignDialog = false) }
+                    load()
+                }
+                is PublicResult.Failure -> {
+                    mutableState.update { it.copy(reassignDialog = false, runError = result.error) }
+                    load()
+                }
+            }
+        }
+    }
+
     fun requestDelete() = mutableState.update { it.copy(deleteDialog = true) }
 
     fun dismissDelete() = mutableState.update { it.copy(deleteDialog = false) }
@@ -184,9 +208,14 @@ class AutomationDetailViewModel(
     }
 
     private suspend fun load() {
+        val tokens = runCatching { repository.tokens() }.getOrDefault(emptyList())
         when (val fetched = repository.get(automationId, HISTORY_LIMIT)) {
-            is PublicResult.Success -> mutableState.update { it.copy(detail = fetched.value, loadError = null) }
-            is PublicResult.Failure -> mutableState.update { it.copy(loadError = fetched.error) }
+            is PublicResult.Success -> mutableState.update {
+                it.copy(detail = fetched.value, loadError = null, tokens = tokens)
+            }
+            is PublicResult.Failure -> mutableState.update {
+                it.copy(loadError = fetched.error, tokens = tokens)
+            }
         }
     }
 

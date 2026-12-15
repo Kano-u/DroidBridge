@@ -7,12 +7,13 @@ use contract::{
 };
 use domain::{AdmissionFence, CapabilityContext, ProviderGenerations, ResolverFacts};
 use runtime::{
-    CapabilitySnapshot, RecoveryProof, RuntimeCore,
+    AutomationAdmission, CapabilitySnapshot, RecoveryProof, RuntimeCore, TokenDirectory, TokenEntry,
+    ToolPermission, ToolPermissions,
     fakes::{FakeArtifacts, FakeCapabilities, FakeExecutions, FakeHostControl, FakePersistence},
     format_instant, initial_due, next_due_after_admission,
 };
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 type TestCore =
     RuntimeCore<FakePersistence, FakeArtifacts, FakeExecutions, FakeCapabilities, FakeHostControl>;
@@ -696,4 +697,163 @@ async fn i9_a_continued_failure_is_readable_as_the_previous_result() {
     .await;
     assert!(run.is_ok());
     assert_eq!(states, branch("then"));
+}
+
+fn token_entry(id: &str, enabled: bool, permissions: ToolPermissions) -> TokenEntry {
+    TokenEntry {
+        id: id.to_owned(),
+        name: id.to_owned(),
+        enabled,
+        permissions,
+        token: format!("token-{id}-0123456789abcdef"),
+    }
+}
+
+fn token_core(entries: Vec<TokenEntry>) -> (TestCore, TokenDirectory, FakePersistence) {
+    let persistence = FakePersistence::default();
+    let capabilities = FakeCapabilities::new(capability());
+    let directory = TokenDirectory::new(entries);
+    let core = RuntimeCore::new(
+        persistence.clone(),
+        FakeArtifacts::default(),
+        FakeExecutions::default(),
+        capabilities.clone(),
+        FakeHostControl::new(RecoveryProof::Clean).with_capabilities(capabilities),
+    )
+    .with_token_access(Arc::new(directory.clone()));
+    (core, directory, persistence)
+}
+
+async fn call_as(
+    core: &TestCore,
+    request_id: u64,
+    token_id: Option<&str>,
+    action: &str,
+    input: Value,
+) -> Value {
+    let mut request = json!({
+        "protocol_version": 1,
+        "request_id": uuid(0x1000 + request_id),
+        "payload": {"tool": "automation", "action": action, "input": input},
+    });
+    if let Some(token_id) = token_id {
+        request["caller"] = json!({"token_id": token_id});
+    }
+    serde_json::from_slice(
+        &runtime::submit_public(
+            core,
+            &serde_json::to_vec(&request).unwrap(),
+            COMMIT.to_owned(),
+            millis(COMMIT),
+            true,
+            |_| async { panic!("automation escaped the shared Runtime ingress") },
+        )
+        .await,
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn i9_owner_isolation_and_system_reassignment_are_enforced() {
+    let (core, _directory, _) = token_core(vec![
+        token_entry("a", true, ToolPermissions::all()),
+        token_entry("b", true, ToolPermissions::all()),
+    ]);
+    let saved = call_as(
+        &core,
+        1,
+        Some("a"),
+        "save",
+        definition(json!({"type": "interval", "every_ms": 60_000})),
+    )
+    .await;
+    let saved = result(&saved);
+    assert_eq!(saved["owner_token_id"], "a");
+    let id = saved["automation_id"].as_str().unwrap().to_owned();
+
+    let foreign_list = call_as(&core, 2, Some("b"), "list", json!({"limit": 100})).await;
+    assert!(
+        result(&foreign_list)["automations"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let foreign_get = call_as(
+        &core,
+        3,
+        Some("b"),
+        "get",
+        json!({"automation_id": id, "history_limit": 10}),
+    )
+    .await;
+    assert_eq!(error_code(&foreign_get), "NOT_FOUND");
+
+    let local_reassign = call_as(
+        &core,
+        4,
+        Some("a"),
+        "reassign_owner",
+        json!({"automation_id": id, "owner_token_id": "b"}),
+    )
+    .await;
+    assert_eq!(error_code(&local_reassign), "PERMISSION_DENIED");
+
+    let reassigned = call_as(
+        &core,
+        5,
+        None,
+        "reassign_owner",
+        json!({"automation_id": id, "owner_token_id": "b"}),
+    )
+    .await;
+    assert_eq!(result(&reassigned)["owner_token_id"], "b");
+
+    let b_list = call_as(&core, 6, Some("b"), "list", json!({"limit": 100})).await;
+    assert_eq!(result(&b_list)["automations"][0]["automation_id"], id);
+    let a_list = call_as(&core, 7, Some("a"), "list", json!({"limit": 100})).await;
+    assert!(result(&a_list)["automations"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn i9_owner_permissions_are_checked_at_each_admission_and_missing_owner_is_disabled() {
+    let (core, directory, persistence) = token_core(vec![token_entry(
+        "a",
+        true,
+        ToolPermissions::all(),
+    )]);
+    let saved = call_as(
+        &core,
+        1,
+        Some("a"),
+        "save",
+        definition(json!({"type": "interval", "every_ms": 60_000})),
+    )
+    .await;
+    let id = result(&saved)["automation_id"].as_str().unwrap().to_owned();
+    let automation_id = UuidV4::parse(id.clone()).unwrap();
+
+    directory.replace(vec![token_entry(
+        "a",
+        true,
+        ToolPermissions::from_permissions([ToolPermission::Context]),
+    )]);
+    let admission = core
+        .admit_due_automation(&automation_id, "2026-09-14T08:01:00.000Z".to_owned())
+        .await
+        .unwrap();
+    match admission {
+        AutomationAdmission::Rejected(error) => {
+            assert_eq!(error.code, contract::ErrorCode::PermissionDenied);
+        }
+        other => panic!("expected rejected admission, got {other:?}"),
+    }
+
+    directory.replace(Vec::new());
+    let listed = call_as(&core, 2, None, "list", json!({"limit": 100})).await;
+    let automations = result(&listed)["automations"].as_array().unwrap();
+    assert_eq!(automations.len(), 1);
+    assert_eq!(automations[0]["automation_id"], id);
+    assert_eq!(automations[0]["enabled"], false);
+    assert_eq!(automations[0]["owner_token_id"], "a");
+    assert_eq!(persistence.snapshot().automations.len(), 1);
 }

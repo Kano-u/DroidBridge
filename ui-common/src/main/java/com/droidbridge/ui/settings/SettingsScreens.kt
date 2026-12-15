@@ -403,8 +403,10 @@ class DataViewModel(
         mutableState.value = DataUiState(running = action)
         viewModelScope.launch {
             val succeeded = when (action) {
-                DataAction.ResetMcp -> runCatching { client.rotateMcpToken() }.getOrNull()
-                    ?.let(McpSettingsReplies::settings) != null
+                DataAction.ResetMcp -> runCatching {
+                    val tokens = client.mcpTokens().let(McpSettingsReplies::tokens) ?: return@runCatching false
+                    tokens.all { client.rotateMcpToken(it.id).let(McpSettingsReplies::token)?.id == it.id }
+                }.getOrDefault(false)
                 DataAction.ClearChatGpt -> runCatching { client.clearTunnel() }.getOrNull()
                     ?.let(TunnelSettingsReplies::settings)?.configured == false
                 DataAction.ResetRuntime -> runCatching { client.resetRuntimeData() }.getOrNull()

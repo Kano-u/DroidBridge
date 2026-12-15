@@ -29,6 +29,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 
 class DroidBridgeService : Service() {
@@ -130,14 +131,36 @@ class DroidBridgeService : Service() {
             return this@DroidBridgeService.mcpSettings.setEnabled(enabled, ::setMcpForeground)
         }
 
-        override fun rotateMcpToken(): String {
+        override fun getMcpTokens(): String {
             verifyCaller()
-            return this@DroidBridgeService.mcpSettings.rotate()
+            return this@DroidBridgeService.mcpSettings.tokens()
         }
 
-        override fun revealMcpToken(): String {
+        override fun createMcpToken(name: String?, permissionsJson: String?): String {
             verifyCaller()
-            return this@DroidBridgeService.mcpSettings.reveal()
+            val permissions = permissions(permissionsJson) ?: return INVALID_CONFIG
+            return this@DroidBridgeService.mcpSettings.create(requireNotNull(name), permissions)
+        }
+
+        override fun updateMcpToken(id: String?, name: String?, permissionsJson: String?, enabled: Boolean): String {
+            verifyCaller()
+            val permissions = permissions(permissionsJson) ?: return INVALID_CONFIG
+            return this@DroidBridgeService.mcpSettings.update(requireNotNull(id), requireNotNull(name), permissions, enabled)
+        }
+
+        override fun deleteMcpToken(id: String?): String {
+            verifyCaller()
+            return this@DroidBridgeService.mcpSettings.delete(requireNotNull(id))
+        }
+
+        override fun rotateMcpToken(tokenId: String?): String {
+            verifyCaller()
+            return this@DroidBridgeService.mcpSettings.rotate(requireNotNull(tokenId))
+        }
+
+        override fun revealMcpToken(tokenId: String?): String {
+            verifyCaller()
+            return this@DroidBridgeService.mcpSettings.reveal(requireNotNull(tokenId))
         }
 
         override fun getTunnelSettings(): String {
@@ -482,6 +505,12 @@ class DroidBridgeService : Service() {
      * A caller of this binder surface is a UI client, so a start code outside the set it can act on
      * is reported as the unavailability it is rather than passed through.
      */
+    private fun permissions(raw: String?): List<String>? =
+        runCatching {
+            val array = JSONArray(raw)
+            buildList { for (i in 0 until array.length()) add(array.getString(i)) }
+        }.getOrNull()
+
     private fun unavailableEnvelope(requestId: String, code: String): ByteArray =
         runtimeFailureEnvelope(
             requestId,
@@ -506,6 +535,7 @@ class DroidBridgeService : Service() {
         private const val EXTRA_RESULT_CODE = "result_code"
         private const val EXTRA_RESULT_DATA = "result_data"
         private const val PROJECTION_CONTEXT = "context.status"
+        private const val INVALID_CONFIG = "{\"schema_version\":2,\"error\":\"INVALID_CONFIG\"}"
         private const val MAX_ENVELOPE_BYTES = 262_144
         private const val MAX_OUTSTANDING_REQUESTS = 64
         private val ALLOWED_START_ERRORS = setOf(

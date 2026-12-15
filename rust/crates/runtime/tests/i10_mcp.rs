@@ -3,6 +3,8 @@
 
 use domain::DomainError;
 use runtime::{
+    Caller,
+    ToolPermission, ToolPermissions,
     McpArtifactReply, McpFacade, McpHost, McpRequest, McpResponse, PortFuture, mcp_resource_cursor,
     mcp_resource_cursor_ref,
 };
@@ -226,7 +228,7 @@ async fn i10_g04_supported_method_set_is_exactly_the_five_2026_methods() {
                 None,
                 &body(json!(1), "server/discover", json!({"_meta": meta()})),
             ),
-            TOKEN,
+            Caller::full(),
         )
         .await;
     assert_eq!(discover.status, 200);
@@ -249,7 +251,7 @@ async fn i10_g04_supported_method_set_is_exactly_the_five_2026_methods() {
                 None,
                 &body(json!("list"), "tools/list", json!({"_meta": meta()})),
             ),
-            TOKEN,
+            Caller::full(),
         )
         .await;
     let listed = json_body(&listed);
@@ -357,7 +359,7 @@ async fn i10_g04_supported_method_set_is_exactly_the_five_2026_methods() {
                     None,
                     &body(json!(2), method, json!({"_meta": meta()})),
                 ),
-                TOKEN,
+                Caller::full(),
             )
             .await;
         assert_eq!(response.status, status, "{method}");
@@ -496,7 +498,7 @@ async fn i10_g05_header_and_envelope_validation_is_deterministic() {
         ),
     ];
     for (index, (candidate, status, code)) in cases.into_iter().enumerate() {
-        let response = facade.handle(candidate, TOKEN).await;
+        let response = facade.handle(candidate, Caller::full()).await;
         assert_eq!(response.status, status, "case {index}");
         match code {
             Some(code) => assert_eq!(json_body(&response)["error"]["code"], code, "case {index}"),
@@ -508,7 +510,7 @@ async fn i10_g05_header_and_envelope_validation_is_deterministic() {
     // has to be loopback.
     for forwarded in ["127.0.0.1:9000", "localhost:9000", "localhost"] {
         let response = facade
-            .handle(with_header(list(), "Host", Some(forwarded)), TOKEN)
+            .handle(with_header(list(), "Host", Some(forwarded)), Caller::full())
             .await;
         assert_eq!(response.status, 200, "{forwarded}");
         assert!(
@@ -520,7 +522,7 @@ async fn i10_g05_header_and_envelope_validation_is_deterministic() {
     let unsupported = facade
         .handle(
             with_header(list(), "MCP-Protocol-Version", Some("2024-11-05")),
-            TOKEN,
+            Caller::full(),
         )
         .await;
     assert_eq!(
@@ -539,7 +541,7 @@ async fn i10_g05_header_and_envelope_validation_is_deterministic() {
                     .unwrap(),
                 ..list()
             },
-            TOKEN,
+            Caller::full(),
         )
         .await;
     assert_eq!(
@@ -557,7 +559,7 @@ async fn i10_g05_header_and_envelope_validation_is_deterministic() {
         None,
     );
     assert_eq!(
-        json_body(&facade.handle(unnamed, TOKEN).await)["error"]["code"],
+        json_body(&facade.handle(unnamed, Caller::full()).await)["error"]["code"],
         -32020
     );
     let misnamed = with_header(
@@ -566,47 +568,35 @@ async fn i10_g05_header_and_envelope_validation_is_deterministic() {
         Some("filesystem"),
     );
     assert_eq!(
-        json_body(&facade.handle(misnamed, TOKEN).await)["error"]["code"],
+        json_body(&facade.handle(misnamed, Caller::full()).await)["error"]["code"],
         -32020
     );
     assert!(host.submitted().is_empty());
 }
 
 #[tokio::test]
-async fn i10_g06_bearer_authentication_admits_only_the_committed_token() {
+async fn i10_g06_origin_and_caller_are_the_facade_gates() {
     let (facade, host) = facade();
     host.reply_submit(json!({
         "protocol_version": 1, "request_id": REQUEST_ID, "outcome": "success",
         "result": {"current_namespace": "", "root_tools": [], "siblings": [], "actions": []},
     }));
     let call = || tool_call("context", json!({"action": "catalog", "input": {}}));
-
-    for candidate in [
-        with_header(call(), "Authorization", None),
-        with_header(call(), "Authorization", Some("Bearer wrong")),
-        with_header(call(), "Authorization", Some(&format!("bearer {TOKEN}"))),
-        with_header(call(), "Authorization", Some(TOKEN)),
-    ] {
-        assert_eq!(
-            facade.handle(candidate, TOKEN).await,
-            McpResponse {
-                status: 401,
-                body: None
-            }
-        );
-    }
-    // After rotation the previously committed token is refused on the very next request.
     assert_eq!(
         facade
-            .handle(call(), "Q2Vk5Yv0nLm8sX1rT4aZ7uB3cW6eH9jK2pF5gD8iM0o")
+            .handle(
+                with_header(call(), "Origin", Some("https://evil.example")),
+                Caller::full()
+            )
             .await
             .status,
-        401
+        403
     );
-    assert_eq!(facade.handle(call(), "").await.status, 401);
     assert!(host.submitted().is_empty());
-
-    assert_eq!(facade.handle(call(), TOKEN).await.status, 200);
+    assert_eq!(
+        facade.handle(call(), Caller::full()).await.status,
+        200
+    );
     assert_eq!(host.submitted().len(), 1);
 }
 
@@ -632,7 +622,7 @@ async fn i10_g07_tool_and_resource_references_map_deterministically() {
                     "command",
                     json!({"action": "run", "input": {"command": "id", "run_as": "app"}}),
                 ),
-                TOKEN,
+                Caller::full(),
             )
             .await,
     );
@@ -679,7 +669,7 @@ async fn i10_g07_tool_and_resource_references_map_deterministically() {
                     "command",
                     json!({"action": "run", "input": {"command": "id", "run_as": "root"}}),
                 ),
-                TOKEN,
+                Caller::full(),
             )
             .await,
     );
@@ -716,7 +706,7 @@ async fn i10_g07_tool_and_resource_references_map_deterministically() {
             &facade
                 .handle(
                     tool_call("visual", json!({"action": "interact", "input": input})),
-                    TOKEN,
+                    Caller::full(),
                 )
                 .await,
         );
@@ -741,7 +731,7 @@ async fn i10_g07_tool_and_resource_references_map_deterministically() {
                         "command",
                         json!({"action": "run", "input": {"command": "id", "run_as": "root"}}),
                     ),
-                    TOKEN,
+                    Caller::full(),
                 )
                 .await,
         );
@@ -755,7 +745,7 @@ async fn i10_g07_tool_and_resource_references_map_deterministically() {
         json!({"action": "status", "input": {}}),
         json!({"action": "run", "input": {"command": "id", "run_as": "app"}, "extra": true}),
     ] {
-        let response = json_body(&facade.handle(tool_call("command", arguments), TOKEN).await);
+        let response = json_body(&facade.handle(tool_call("command", arguments), Caller::full()).await);
         assert_eq!(response["error"]["code"], -32602);
         assert_eq!(response["error"]["data"]["field"], "params.arguments");
     }
@@ -769,7 +759,7 @@ async fn i10_g07_tool_and_resource_references_map_deterministically() {
             &facade
                 .handle(
                     tool_call("visual", json!({"action": "interact", "input": input})),
-                    TOKEN,
+                    Caller::full(),
                 )
                 .await,
         );
@@ -788,7 +778,7 @@ async fn i10_g07_tool_and_resource_references_map_deterministically() {
                     "visual",
                     json!({"action": "interact", "input": {"operation": "key", "key_code": 224}}),
                 ),
-                TOKEN,
+                Caller::full(),
             )
             .await,
     );
@@ -797,7 +787,7 @@ async fn i10_g07_tool_and_resource_references_map_deterministically() {
         "automation.execution",
         json!({"action": "run", "input": {}}),
     );
-    let unknown = json_body(&facade.handle(unknown_tool, TOKEN).await);
+    let unknown = json_body(&facade.handle(unknown_tool, Caller::full()).await);
     assert_eq!(unknown["error"]["code"], -32602);
     assert_eq!(unknown["error"]["data"]["field"], "params.name");
 
@@ -823,7 +813,7 @@ async fn i10_g07_tool_and_resource_references_map_deterministically() {
                     None,
                     &body(json!(8), "resources/list", json!({"_meta": meta()})),
                 ),
-                TOKEN,
+                Caller::full(),
             )
             .await,
     );
@@ -847,7 +837,7 @@ async fn i10_g07_tool_and_resource_references_map_deterministically() {
                     json!({"cursor": "stale", "_meta": meta()}),
                 ),
             ),
-            TOKEN,
+            Caller::full(),
         )
         .await;
     assert_eq!(json_body(&invalid)["error"]["code"], -32602);
@@ -870,7 +860,7 @@ async fn i10_g07_tool_and_resource_references_map_deterministically() {
         Some(b"uid=0\n"),
     );
     assert_eq!(
-        json_body(&facade.handle(read(text_uri), TOKEN).await)["result"]["contents"],
+        json_body(&facade.handle(read(text_uri), Caller::full()).await)["result"]["contents"],
         json!([{"uri": text_uri, "text": "uid=0\n"}])
     );
     let data_uri = "dbref:data:99300000-0000-4000-8000-000000000003";
@@ -879,7 +869,7 @@ async fn i10_g07_tool_and_resource_references_map_deterministically() {
         Some(&[0xff, 0x00, 0xfe]),
     );
     assert_eq!(
-        json_body(&facade.handle(read(data_uri), TOKEN).await)["result"]["contents"],
+        json_body(&facade.handle(read(data_uri), Caller::full()).await)["result"]["contents"],
         json!([{"uri": data_uri, "mimeType": "application/octet-stream", "blob": "/wD+"}])
     );
     let image_uri = "dbref:image:99300000-0000-4000-8000-000000000002";
@@ -888,12 +878,12 @@ async fn i10_g07_tool_and_resource_references_map_deterministically() {
         Some(b"\x89PNG"),
     );
     assert_eq!(
-        json_body(&facade.handle(read(image_uri), TOKEN).await)["result"]["contents"],
+        json_body(&facade.handle(read(image_uri), Caller::full()).await)["result"]["contents"],
         json!([{"uri": image_uri, "mimeType": "image/png", "blob": "iVBORw=="}])
     );
     // A capture is not a resource; the caller is told which reader serves it.
     let capture_uri = "dbref:capture:99300000-0000-4000-8000-000000000003";
-    let capture = json_body(&facade.handle(read(capture_uri), TOKEN).await);
+    let capture = json_body(&facade.handle(read(capture_uri), Caller::full()).await);
     assert_eq!(capture["error"]["code"], -32602, "{capture}");
     assert!(
         capture["error"]["data"]["reason"]
@@ -902,7 +892,7 @@ async fn i10_g07_tool_and_resource_references_map_deterministically() {
             .contains("network action capture")
     );
     host.queue_query(json!({"error": "not_found"}), None);
-    let missing = json_body(&facade.handle(read("dbref:stdout:gone"), TOKEN).await);
+    let missing = json_body(&facade.handle(read("dbref:stdout:gone"), Caller::full()).await);
     assert_eq!(missing["error"]["code"], -32602);
     assert_eq!(missing["error"]["data"]["field"], "params.uri");
 
@@ -912,7 +902,7 @@ async fn i10_g07_tool_and_resource_references_map_deterministically() {
         Some(b"uid=0\n"),
     );
     assert_eq!(
-        json_body(&facade.handle(read(text_uri), TOKEN).await)["error"]["code"],
+        json_body(&facade.handle(read(text_uri), Caller::full()).await)["error"]["code"],
         -32603
     );
 }
@@ -956,7 +946,7 @@ async fn i10_g07_visual_image_is_returned_inline_with_its_structured_reference()
                         "input": {"include_image": true, "include_nodes": false}
                     }),
                 ),
-                TOKEN,
+                Caller::full(),
             )
             .await,
     );
@@ -989,15 +979,15 @@ async fn i10_g08_facade_routes_every_call_without_owning_business_truth() {
     host.reply_submit(json!({
         "protocol_version": 1, "request_id": REQUEST_ID, "outcome": "success", "result": {"tasks": []},
     }));
-    facade.handle(call(), TOKEN).await;
-    facade.handle(call(), TOKEN).await;
+    facade.handle(call(), Caller::full()).await;
+    facade.handle(call(), Caller::full()).await;
     assert_eq!(host.submitted().len(), 2);
     assert_eq!(host.submitted()[0], host.submitted()[1]);
 
     // An unavailable host is reported as the structured failure of the call that asked for it, so a
     // client reads a code and a reason instead of an opaque internal JSON-RPC error.
     host.fail_submit();
-    let unavailable = json_body(&facade.handle(call(), TOKEN).await);
+    let unavailable = json_body(&facade.handle(call(), Caller::full()).await);
     assert_eq!(unavailable["result"]["isError"], true);
     assert_eq!(
         unavailable["result"]["structuredContent"],
@@ -1024,7 +1014,7 @@ async fn i10_g08_facade_routes_every_call_without_owning_business_truth() {
                     None,
                     &body(json!(11), "resources/list", json!({"_meta": meta()})),
                 ),
-                TOKEN,
+                Caller::full(),
             )
             .await;
         assert_eq!(json_body(&listed)["result"]["resources"], json!([]));
@@ -1037,7 +1027,7 @@ async fn i10_g08_facade_routes_every_call_without_owning_business_truth() {
                 None,
                 &body(json!(12), "resources/list", json!({"_meta": meta()})),
             ),
-            TOKEN,
+            Caller::full(),
         )
         .await;
     assert_eq!(json_body(&lost)["error"]["code"], -32603);
@@ -1065,9 +1055,9 @@ async fn i10_g09_tool_calls_are_admitted_without_the_private_request_id_key() {
             ),
         )
     };
-    let admitted = json_body(&facade.handle(conformant(), TOKEN).await);
+    let admitted = json_body(&facade.handle(conformant(), Caller::full()).await);
     assert_eq!(admitted["result"]["isError"], false);
-    facade.handle(conformant(), TOKEN).await;
+    facade.handle(conformant(), Caller::full()).await;
     let submitted = host.submitted();
     assert_eq!(submitted.len(), 2);
     for envelope in &submitted {
@@ -1082,7 +1072,7 @@ async fn i10_g09_tool_calls_are_admitted_without_the_private_request_id_key() {
 
     // A caller that does know the key keeps owning its id, and the host its duplicate safety.
     facade
-        .handle(tool_call("android", arguments.clone()), TOKEN)
+        .handle(tool_call("android", arguments.clone()), Caller::full())
         .await;
     assert_eq!(host.submitted()[2]["request_id"], REQUEST_ID);
 
@@ -1101,7 +1091,7 @@ async fn i10_g09_tool_calls_are_admitted_without_the_private_request_id_key() {
                         json!({"name": "android", "arguments": arguments, "_meta": malformed_meta}),
                     ),
                 ),
-                TOKEN,
+                Caller::full(),
             )
             .await,
     );
@@ -1141,7 +1131,7 @@ async fn i10_g10_initialization_based_clients_are_served_on_the_same_endpoint() 
     };
 
     let accepted = facade
-        .handle(legacy(None, &initialize("2025-06-18")), TOKEN)
+        .handle(legacy(None, &initialize("2025-06-18")), Caller::full())
         .await;
     assert_eq!(accepted.status, 200);
     assert_eq!(
@@ -1155,7 +1145,7 @@ async fn i10_g10_initialization_based_clients_are_served_on_the_same_endpoint() 
     // A revision this endpoint does not serve is answered with the newest one it does.
     let newer = json_body(
         &facade
-            .handle(legacy(None, &initialize("2024-11-05")), TOKEN)
+            .handle(legacy(None, &initialize("2024-11-05")), Caller::full())
             .await,
     );
     assert_eq!(newer["result"]["protocolVersion"], "2025-11-25");
@@ -1170,7 +1160,7 @@ async fn i10_g10_initialization_based_clients_are_served_on_the_same_endpoint() 
                         json!({"protocolVersion": "2025-06-18"}),
                     ),
                 ),
-                TOKEN,
+                Caller::full(),
             )
             .await,
     );
@@ -1182,7 +1172,7 @@ async fn i10_g10_initialization_based_clients_are_served_on_the_same_endpoint() 
                 Some("2025-06-18"),
                 &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
             ),
-            TOKEN,
+            Caller::full(),
         )
         .await;
     assert_eq!(
@@ -1196,7 +1186,7 @@ async fn i10_g10_initialization_based_clients_are_served_on_the_same_endpoint() 
         &facade
             .handle(
                 legacy(Some("2025-11-25"), &body(json!(1), "ping", json!({}))),
-                TOKEN,
+                Caller::full(),
             )
             .await,
     );
@@ -1208,7 +1198,7 @@ async fn i10_g10_initialization_based_clients_are_served_on_the_same_endpoint() 
                 Some("2025-06-18"),
                 &body(json!(2), "server/discover", json!({})),
             ),
-            TOKEN,
+            Caller::full(),
         )
         .await;
     assert_eq!(discover.status, 200);
@@ -1224,7 +1214,7 @@ async fn i10_g10_initialization_based_clients_are_served_on_the_same_endpoint() 
                     None,
                     &body(json!(3), "tools/list", json!({"_meta": meta()})),
                 ),
-                TOKEN,
+                Caller::full(),
             )
             .await,
     );
@@ -1232,7 +1222,7 @@ async fn i10_g10_initialization_based_clients_are_served_on_the_same_endpoint() 
         &facade
             .handle(
                 legacy(Some("2025-06-18"), &body(json!(3), "tools/list", json!({}))),
-                TOKEN,
+                Caller::full(),
             )
             .await,
     );
@@ -1267,7 +1257,7 @@ async fn i10_g10_initialization_based_clients_are_served_on_the_same_endpoint() 
         json!({"name": "task_control", "arguments": {"action": "list", "input": {}}}),
     );
     for version in [Some("2025-06-18"), None] {
-        let called = json_body(&facade.handle(legacy(version, &call), TOKEN).await);
+        let called = json_body(&facade.handle(legacy(version, &call), Caller::full()).await);
         let result = called["result"].as_object().unwrap();
         assert_eq!(result["isError"], false, "{called}");
         assert_eq!(result["structuredContent"], json!({"tasks": []}));
@@ -1277,14 +1267,7 @@ async fn i10_g10_initialization_based_clients_are_served_on_the_same_endpoint() 
     assert_eq!(submitted.len(), 2);
     assert_ne!(submitted[0]["request_id"], submitted[1]["request_id"]);
 
-    // Authentication and origin checks come before any protocol era.
-    assert_eq!(
-        facade
-            .handle(legacy(None, &initialize("2025-06-18")), "wrong-token")
-            .await
-            .status,
-        401
-    );
+    // Origin checks come before any protocol era.
     assert_eq!(
         facade
             .handle(
@@ -1293,7 +1276,7 @@ async fn i10_g10_initialization_based_clients_are_served_on_the_same_endpoint() 
                     "Origin",
                     Some("https://evil.example"),
                 ),
-                TOKEN,
+                Caller::full(),
             )
             .await
             .status,
@@ -1313,7 +1296,7 @@ async fn i10_a_host_that_is_busy_answers_retryable_with_its_reason() {
         &facade
             .handle(
                 tool_call("task_control", json!({"action": "list", "input": {}})),
-                TOKEN,
+                Caller::full(),
             )
             .await,
     );
@@ -1329,4 +1312,63 @@ async fn i10_a_host_that_is_busy_answers_retryable_with_its_reason() {
             .unwrap()
             .contains("busy")
     );
+}
+
+#[tokio::test]
+async fn i10_g11_permission_filters_tools_and_denies_calls() {
+    let (facade, host) = facade();
+    let caller = Caller::local_token(
+        "local-a".to_owned(),
+        ToolPermissions::from_permissions([ToolPermission::Context]),
+    );
+    let listed = facade
+        .handle(
+            request(
+                "tools/list",
+                None,
+                &body(json!(1), "tools/list", json!({"_meta": meta()})),
+            ),
+            caller.clone(),
+        )
+        .await;
+    assert_eq!(listed.status, 200);
+    let listed_body = json_body(&listed);
+    let names: Vec<&str> = listed_body["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["context"]);
+
+    let denied = facade
+        .handle(
+            tool_call(
+                "filesystem",
+                json!({"action": "inspect", "input": {"path": "/"}}),
+            ),
+            caller.clone(),
+        )
+        .await;
+    let denied_body = json_body(&denied);
+    assert_eq!(denied_body["result"]["isError"], true);
+    assert_eq!(
+        denied_body["result"]["structuredContent"]["code"],
+        "PERMISSION_DENIED"
+    );
+    assert!(host.submitted().is_empty());
+
+    host.reply_submit(json!({
+        "protocol_version": 1, "request_id": REQUEST_ID, "outcome": "success",
+        "result": {"current_namespace": "", "root_tools": [], "siblings": [], "actions": []},
+    }));
+    let allowed = facade
+        .handle(
+            tool_call("context", json!({"action": "catalog", "input": {}})),
+            caller,
+        )
+        .await;
+    let allowed_body = json_body(&allowed);
+    assert_eq!(allowed_body["result"]["isError"], false);
+    assert_eq!(host.submitted().len(), 1);
 }

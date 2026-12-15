@@ -206,6 +206,7 @@ impl Daemon {
                 self.sdk_int,
                 owner,
                 Arc::clone(&self.recycle),
+                self.ingress().token_directory(),
             )
         })();
         match activated {
@@ -266,8 +267,33 @@ impl Daemon {
             "mcp_set_enabled" => flag("enabled")
                 .map(|enabled| self.ingress().mcp_set_enabled(enabled))
                 .ok_or_else(invalid_payload),
-            "mcp_rotate_token" => Ok(self.ingress().mcp_rotate()),
-            "mcp_reveal_token" => Ok(self.ingress().mcp_reveal()),
+            "mcp_token_list" => Ok(self.ingress().mcp_token_list()),
+            "mcp_token_create" => match (text("name"), payload.get("permissions")) {
+                (Some(name), Some(permissions)) => Ok(self
+                    .ingress()
+                    .mcp_token_create(name, permissions.clone())),
+                _ => Err(invalid_payload()),
+            },
+            "mcp_token_update" => match (
+                text("id"),
+                text("name"),
+                payload.get("permissions"),
+                flag("enabled"),
+            ) {
+                (Some(id), Some(name), Some(permissions), Some(enabled)) => Ok(self
+                    .ingress()
+                    .mcp_token_update(id, name, permissions.clone(), enabled)),
+                _ => Err(invalid_payload()),
+            },
+            "mcp_token_delete" => text("id")
+                .map(|id| self.ingress().mcp_token_delete(id))
+                .ok_or_else(invalid_payload),
+            "mcp_rotate_token" => text("token_id")
+                .map(|token_id| self.ingress().mcp_rotate(token_id))
+                .ok_or_else(invalid_payload),
+            "mcp_reveal_token" => text("token_id")
+                .map(|token_id| self.ingress().mcp_reveal(token_id))
+                .ok_or_else(invalid_payload),
             "tunnel_settings" => Ok(self.ingress().tunnel_settings()),
             "tunnel_configure" => match (text("tunnel_id"), text("api_key")) {
                 (Some(tunnel_id), Some(api_key)) => {

@@ -1,4 +1,5 @@
 use crate::{
+    access::{Caller, OwnerAccess, ToolPermissions},
     ArtifactPort, CapabilityPort, ExecutionPort, FilesystemPreflightPort, HostControlPort,
     PersistencePort, RuntimeCore,
 };
@@ -37,9 +38,18 @@ where
     F: FnOnce(PublicRequest) -> Fut,
     Fut: std::future::Future<Output = Result<Value, DomainError>>,
 {
-    let (request, operation) = match decode_public(encoded) {
+    let (request, operation, caller_token_id) = match decode_public(encoded) {
         Ok(request) => request,
         Err(response) => return encode_public(*response),
+    };
+    let caller = match caller_token_id {
+        None => Caller::full(),
+        Some(token_id) => match core.token_access().owner_access(&token_id) {
+            OwnerAccess::Active(permissions) => Caller::local_token(token_id, permissions),
+            OwnerAccess::Disabled | OwnerAccess::Missing => {
+                Caller::local_token(token_id, ToolPermissions::NONE)
+            }
+        },
     };
     let request_id = request.request_id.clone();
     let payload_sha256 = contract::canonical_payload_sha256(&request.payload);
@@ -148,6 +158,7 @@ where
             ended_at,
             now_ms,
             business_admission_open,
+            caller,
         )
         .await
         .map_err(ToolFailure::from),
@@ -162,7 +173,7 @@ where
 
 pub(crate) fn decode_public(
     encoded: &[u8],
-) -> Result<(PublicRequest, String), Box<PublicResponse<Value>>> {
+) -> Result<(PublicRequest, String, Option<String>), Box<PublicResponse<Value>>> {
     if encoded.len() > crate::UI_ENVELOPE_LIMIT_BYTES {
         return Err(Box::new(public_failure(
             None,
@@ -170,7 +181,7 @@ pub(crate) fn decode_public(
             "contract.request",
         )));
     }
-    let value: Value = serde_json::from_slice(encoded)
+    let mut value: Value = serde_json::from_slice(encoded)
         .map_err(|_| public_failure(None, ErrorCode::InvalidArgument, "contract.request"))?;
     let request_id = value
         .get("request_id")
@@ -187,6 +198,29 @@ pub(crate) fn decode_public(
             "contract.request",
         )));
     }
+    let caller_token_id = match value.get("caller") {
+        None => None,
+        Some(Value::Object(caller)) if caller.len() == 1 => match caller.get("token_id") {
+            Some(Value::String(id)) if !id.is_empty() && id.len() <= 128 => Some(id.clone()),
+            _ => {
+                return Err(Box::new(public_failure(
+                    request_id,
+                    ErrorCode::InvalidArgument,
+                    "contract.request",
+                )));
+            }
+        },
+        Some(_) => {
+            return Err(Box::new(public_failure(
+                request_id,
+                ErrorCode::InvalidArgument,
+                "contract.request",
+            )));
+        }
+    };
+    if let Some(object) = value.as_object_mut() {
+        object.remove("caller");
+    }
     let operation = ACTION_SPECS
         .iter()
         .find(|spec| {
@@ -195,8 +229,8 @@ pub(crate) fn decode_public(
         })
         .map(|spec| format!("{}.{}", spec.tool, spec.action))
         .unwrap_or_else(|| "contract.request".to_owned());
-    serde_json::from_slice(encoded)
-        .map(|request| (request, operation.clone()))
+    serde_json::from_value(value)
+        .map(|request| (request, operation.clone(), caller_token_id))
         .map_err(|_| {
             Box::new(public_failure(
                 request_id,

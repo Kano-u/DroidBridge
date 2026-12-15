@@ -3,7 +3,8 @@
 
 use crate::{
     MCP_BODY_LIMIT_BYTES, McpFacade, McpHost, McpRequest, OAUTH_BODY_LIMIT_BYTES, OAuthServer,
-    RemoteOutcome, RemoteRequest,
+    RemoteOutcome, RemoteRequest, TokenDirectory, bearer_token, host_is_loopback,
+    origin_is_loopback,
 };
 use bytes::Bytes;
 use contract::ErrorCode;
@@ -38,7 +39,7 @@ type RemoteSlot = Arc<RwLock<Option<Arc<OAuthServer>>>>;
 
 pub struct McpListener {
     runtime: tokio::runtime::Runtime,
-    token: Arc<RwLock<String>>,
+    directory: TokenDirectory,
     remote: RemoteSlot,
 }
 
@@ -46,17 +47,17 @@ impl McpListener {
     /// Binds the IPv4 loopback endpoint and returns only once it accepts connections.
     pub fn start<H: McpHost + 'static>(
         port: u16,
-        token: String,
+        directory: TokenDirectory,
         facade: McpFacade<H>,
     ) -> Result<Self, DomainError> {
         let listener = StdTcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
             .map_err(|_| listener_failed())?;
-        Self::serve(listener, token, facade)
+        Self::serve(listener, directory, facade)
     }
 
     pub fn serve<H: McpHost + 'static>(
         listener: StdTcpListener,
-        token: String,
+        directory: TokenDirectory,
         facade: McpFacade<H>,
     ) -> Result<Self, DomainError> {
         listener
@@ -72,17 +73,16 @@ impl McpListener {
             let _entered = runtime.enter();
             tokio::net::TcpListener::from_std(listener).map_err(|_| listener_failed())?
         };
-        let token = Arc::new(RwLock::new(token));
         let remote = RemoteSlot::default();
         runtime.spawn(accept_loop(
             listener,
             Arc::new(facade),
-            Arc::clone(&token),
+            directory.clone(),
             Arc::clone(&remote),
         ));
         Ok(Self {
             runtime,
-            token,
+            directory,
             remote,
         })
     }
@@ -97,11 +97,9 @@ impl McpListener {
         Ok(())
     }
 
-    pub fn set_token(&self, token: String) -> Result<(), DomainError> {
-        *self.token.write().map_err(|_| {
-            DomainError::new(ErrorCode::InternalError, "MCP token slot is unavailable")
-        })? = token;
-        Ok(())
+    /// The shared token directory this listener authenticates against.
+    pub fn directory(&self) -> TokenDirectory {
+        self.directory.clone()
     }
 
     pub fn state(&self) -> &'static str {
@@ -117,7 +115,7 @@ impl McpListener {
 async fn accept_loop<H: McpHost + 'static>(
     listener: tokio::net::TcpListener,
     facade: Arc<McpFacade<H>>,
-    token: Arc<RwLock<String>>,
+    directory: TokenDirectory,
     remote: RemoteSlot,
 ) {
     let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
@@ -129,7 +127,7 @@ async fn accept_loop<H: McpHost + 'static>(
         match listener.accept().await {
             Ok((stream, _)) => {
                 let facade = Arc::clone(&facade);
-                let token = Arc::clone(&token);
+                let directory = directory.clone();
                 let remote = Arc::clone(&remote);
                 tokio::spawn(async move {
                     let _permit = permit;
@@ -137,7 +135,7 @@ async fn accept_loop<H: McpHost + 'static>(
                         respond(
                             request,
                             Arc::clone(&facade),
-                            Arc::clone(&token),
+                            directory.clone(),
                             Arc::clone(&remote),
                         )
                     });
@@ -158,7 +156,7 @@ async fn accept_loop<H: McpHost + 'static>(
 async fn respond<H: McpHost>(
     request: Request<Incoming>,
     facade: Arc<McpFacade<H>>,
-    token: Arc<RwLock<String>>,
+    directory: TokenDirectory,
     remote: RemoteSlot,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
     // A poisoned slot serves no remote request rather than a stale configuration.
@@ -204,18 +202,21 @@ async fn respond<H: McpHost>(
         Ok(Err(_)) => return Ok(empty(StatusCode::BAD_REQUEST)),
         Err(_) => return Ok(empty(StatusCode::REQUEST_TIMEOUT)),
     };
-    // A poisoned token slot admits nobody rather than a stale token.
-    let accepted = token.read().map(|token| token.clone()).unwrap_or_default();
-    let response = facade
-        .handle(
-            McpRequest {
-                method,
-                headers,
-                body,
-            },
-            &accepted,
-        )
-        .await;
+    let request = McpRequest {
+        method,
+        headers,
+        body,
+    };
+    if request.method != "POST" {
+        return Ok(empty(StatusCode::METHOD_NOT_ALLOWED));
+    }
+    if !host_is_loopback(&request) || !origin_is_loopback(&request) {
+        return Ok(empty(StatusCode::FORBIDDEN));
+    }
+    let Some(caller) = bearer_token(&request).and_then(|token| directory.authenticate(token)) else {
+        return Ok(empty(StatusCode::UNAUTHORIZED));
+    };
+    let response = facade.handle(request, caller).await;
     Ok(facade_response(response))
 }
 
@@ -337,6 +338,20 @@ mod tests {
     const TOKEN: &str = "tXw1sO3n6b2WqQm9J0gKf8yVhZcR4dLpA7eNuTiYkMs";
     const ROTATED: &str = "Q2Vk5Yv0nLm8sX1rT4aZ7uB3cW6eH9jK2pF5gD8iM0o";
 
+    fn entry(token: &str) -> crate::access::TokenEntry {
+        crate::access::TokenEntry {
+            id: "test".to_owned(),
+            name: "Test".to_owned(),
+            enabled: true,
+            permissions: crate::access::ToolPermissions::all(),
+            token: token.to_owned(),
+        }
+    }
+
+    fn directory(token: &str) -> TokenDirectory {
+        TokenDirectory::new(vec![entry(token)])
+    }
+
     struct CannedHost;
 
     impl McpHost for CannedHost {
@@ -396,7 +411,8 @@ mod tests {
         let listener = StdTcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let facade = McpFacade::new(CannedHost, "0.1.0".to_owned()).unwrap();
-        let served = McpListener::serve(listener, TOKEN.to_owned(), facade).unwrap();
+        let directory = directory(TOKEN);
+        let served = McpListener::serve(listener, directory.clone(), facade).unwrap();
         assert_eq!(served.state(), "running");
 
         let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
@@ -415,7 +431,7 @@ mod tests {
         assert_eq!(body["result"]["isError"], false);
 
         // Rotation replaces the accepted token for the very next request.
-        served.set_token(ROTATED.to_owned()).unwrap();
+        directory.replace(vec![entry(ROTATED)]);
         let refused = exchange(port, "/mcp", TOKEN, "tools/call", &call);
         assert!(
             refused.starts_with("HTTP/1.1 401 Unauthorized\r\n"),
@@ -458,7 +474,8 @@ mod tests {
         let listener = StdTcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let facade = McpFacade::new(CannedHost, "0.1.0".to_owned()).unwrap();
-        let served = McpListener::serve(listener, TOKEN.to_owned(), facade).unwrap();
+        let directory = directory(TOKEN);
+        let served = McpListener::serve(listener, directory, facade).unwrap();
         let records = crate::OAuthRecords {
             clients: Vec::new(),
             grants: vec![crate::OAuthGrant {
@@ -538,7 +555,7 @@ mod tests {
         let listener = StdTcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let facade = McpFacade::new(CannedHost, "0.1.0".to_owned()).unwrap();
-        let served = McpListener::serve(listener, TOKEN.to_owned(), facade).unwrap();
+        let served = McpListener::serve(listener, directory(TOKEN), facade).unwrap();
 
         let mut silent = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         silent

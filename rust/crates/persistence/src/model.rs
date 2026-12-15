@@ -729,7 +729,7 @@ fn automation_records(
 ) -> Result<(Vec<AutomationRecord>, Vec<AutomationExecutionRecord>), domain::DomainError> {
     let mut identities = std::collections::HashSet::new();
     let mut records = Vec::with_capacity(automations.len());
-    for stored in automations {
+    for mut stored in automations {
         if stored.deleted != stored.deleted_at.is_some()
             || (stored.deleted
                 && (stored.active_execution_id.is_none() || stored.next_due_at.is_some()))
@@ -740,6 +740,11 @@ fn automation_records(
         }
         if !identities.insert(stored.automation.automation_id.as_str().to_owned()) {
             return Err(invalid_store("duplicate canonical Automation identity"));
+        }
+        if stored.automation.owner_token_id.as_deref() == Some("") {
+            stored.automation.enabled = false;
+            stored.next_due_at = None;
+            stored.run_requested_at = None;
         }
         records.push(AutomationRecord {
             automation: stored.automation,

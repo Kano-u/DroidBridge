@@ -20,9 +20,17 @@ interface RuntimeConnection {
     /** Returns only after the listener is live or has failed (S-MCP-004). */
     suspend fun setMcpEnabled(enabled: Boolean): String
 
-    suspend fun rotateMcpToken(): String
+    suspend fun mcpTokens(): String
 
-    suspend fun revealMcpToken(): String
+    suspend fun createMcpToken(name: String, permissions: Set<String>): String
+
+    suspend fun updateMcpToken(id: String, name: String, permissions: Set<String>, enabled: Boolean): String
+
+    suspend fun deleteMcpToken(id: String): String
+
+    suspend fun rotateMcpToken(tokenId: String): String
+
+    suspend fun revealMcpToken(tokenId: String): String
 
     suspend fun tunnelSettings(): String
 

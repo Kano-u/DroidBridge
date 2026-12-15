@@ -4,10 +4,12 @@
 //! answers with the committed state.
 
 use crate::settings::{
-    RemoteSettings, SettingsStore, TunnelSettings, valid_api_key, valid_tunnel_id,
+    MAX_MCP_TOKENS, McpSettings, McpTokenSettings, RemoteSettings, SettingsStore, TunnelSettings,
+    new_token, new_uuid_v4, valid_api_key, valid_token_name, valid_tunnel_id,
 };
 use runtime::{
-    McpFacade, McpHost, McpListener, OAuthServer, RemoteAccessConfig, TunnelClient, TunnelRuntime,
+    McpFacade, McpHost, McpListener, OAuthServer, RemoteAccessConfig, TokenDirectory, TokenEntry,
+    ToolPermissions, TunnelClient, TunnelRuntime,
 };
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Arc};
@@ -21,7 +23,8 @@ pub(crate) struct DaemonIngress<H> {
     port: u16,
     product_version: String,
     host: Option<H>,
-    listener: Option<(McpListener, String)>,
+    listener: Option<McpListener>,
+    directory: TokenDirectory,
     listener_failed: bool,
     tunnel: Option<(TunnelRuntime, TunnelSettings)>,
     tunnel_failed: bool,
@@ -37,12 +40,18 @@ impl<H: McpHost + Clone + 'static> DaemonIngress<H> {
             product_version: env!("CARGO_PKG_VERSION").to_owned(),
             host: None,
             listener: None,
+            directory: TokenDirectory::default(),
             listener_failed: false,
             tunnel: None,
             tunnel_failed: false,
             remote: None,
             remote_failed: false,
         }
+    }
+
+    /// The shared local token directory observed by the listener and the Runtime.
+    pub(crate) fn token_directory(&self) -> TokenDirectory {
+        self.directory.clone()
     }
 
     /// Serves [host], or nothing while it is none; both stop what served the previous host.
@@ -56,15 +65,40 @@ impl<H: McpHost + Clone + 'static> DaemonIngress<H> {
     /// Brings the listener and the tunnel to the committed settings.
     pub(crate) fn reconcile(&mut self) {
         self.reconcile_remote();
-        let mcp = self.settings.mcp().ok().filter(|settings| settings.enabled);
-        self.reconcile_listener(mcp.map(|settings| settings.token));
+        match self.settings.mcp() {
+            Ok(settings) => {
+                self.apply_mcp_settings(&settings);
+            }
+            Err(_) => {
+                self.directory.replace(Vec::new());
+                self.reconcile_listener(None);
+            }
+        }
         let tunnel = self.settings.tunnel().ok().flatten();
         self.reconcile_tunnel(tunnel.filter(|settings| settings.enabled));
     }
 
+    fn apply_mcp_settings(&mut self, settings: &McpSettings) -> TokenDirectory {
+        self.directory.replace(token_entries(settings));
+        let directory = self.directory.clone();
+        self.reconcile_listener(settings.enabled.then_some(directory.clone()));
+        directory
+    }
+
+    fn commit_mcp_settings(&mut self, settings: &McpSettings) -> bool {
+        if !settings.valid() || self.settings.commit_mcp(settings).is_err() {
+            return false;
+        }
+        self.apply_mcp_settings(settings);
+        true
+    }
+
     pub(crate) fn mcp_settings(&mut self) -> Value {
         match self.settings.mcp() {
-            Ok(settings) => self.mcp_status(settings.enabled),
+            Ok(settings) => {
+                self.apply_mcp_settings(&settings);
+                self.mcp_status(settings.enabled)
+            }
             Err(_) => failure("IO_ERROR"),
         }
     }
@@ -75,32 +109,126 @@ impl<H: McpHost + Clone + 'static> DaemonIngress<H> {
         };
         if settings.enabled != enabled {
             settings.enabled = enabled;
-            if self.settings.commit_mcp(&settings).is_err() {
+            if !self.commit_mcp_settings(&settings) {
                 return failure("IO_ERROR");
             }
+        } else {
+            self.apply_mcp_settings(&settings);
         }
-        self.reconcile_listener(enabled.then(|| settings.token.clone()));
         self.mcp_status(enabled)
     }
 
-    pub(crate) fn mcp_rotate(&mut self) -> Value {
+    pub(crate) fn mcp_token_list(&mut self) -> Value {
+        let Ok(settings) = self.settings.mcp() else {
+            return failure("IO_ERROR");
+        };
+        self.apply_mcp_settings(&settings);
+        json!({
+            "tokens": settings
+                .tokens
+                .iter()
+                .map(McpTokenSettings::metadata)
+                .collect::<Vec<_>>(),
+        })
+    }
+
+    pub(crate) fn mcp_token_create(&mut self, name: &str, permissions: Value) -> Value {
+        if !valid_token_name(name) {
+            return failure("INVALID_CONFIG");
+        }
+        let Ok(permissions) = serde_json::from_value::<ToolPermissions>(permissions) else {
+            return failure("INVALID_CONFIG");
+        };
         let Ok(mut settings) = self.settings.mcp() else {
             return failure("IO_ERROR");
         };
-        let Ok(token) = crate::settings::new_token() else {
+        if settings.tokens.len() >= MAX_MCP_TOKENS {
+            return failure("TOKEN_LIMIT");
+        }
+        let (Ok(id), Ok(token)) = (new_uuid_v4(), new_token()) else {
             return failure("IO_ERROR");
         };
-        settings.token = token;
-        if self.settings.commit_mcp(&settings).is_err() {
+        let entry = McpTokenSettings {
+            id,
+            name: name.to_owned(),
+            enabled: true,
+            permissions,
+            token,
+        };
+        let metadata = entry.metadata();
+        settings.tokens.push(entry);
+        if !self.commit_mcp_settings(&settings) {
             return failure("IO_ERROR");
         }
-        self.reconcile_listener(settings.enabled.then(|| settings.token.clone()));
-        self.mcp_status(settings.enabled)
+        metadata
     }
 
-    pub(crate) fn mcp_reveal(&self) -> Value {
+    pub(crate) fn mcp_token_update(
+        &mut self,
+        id: &str,
+        name: &str,
+        permissions: Value,
+        enabled: bool,
+    ) -> Value {
+        if !valid_token_name(name) {
+            return failure("INVALID_CONFIG");
+        }
+        let Ok(permissions) = serde_json::from_value::<ToolPermissions>(permissions) else {
+            return failure("INVALID_CONFIG");
+        };
+        let Ok(mut settings) = self.settings.mcp() else {
+            return failure("IO_ERROR");
+        };
+        let Some(entry) = settings.tokens.iter_mut().find(|entry| entry.id == id) else {
+            return failure("TOKEN_NOT_FOUND");
+        };
+        entry.name = name.to_owned();
+        entry.permissions = permissions;
+        entry.enabled = enabled;
+        let metadata = entry.metadata();
+        if !self.commit_mcp_settings(&settings) {
+            return failure("IO_ERROR");
+        }
+        metadata
+    }
+
+    pub(crate) fn mcp_token_delete(&mut self, id: &str) -> Value {
+        let Ok(mut settings) = self.settings.mcp() else {
+            return failure("IO_ERROR");
+        };
+        let Some(index) = settings.tokens.iter().position(|entry| entry.id == id) else {
+            return failure("TOKEN_NOT_FOUND");
+        };
+        let removed = settings.tokens.remove(index);
+        if !self.commit_mcp_settings(&settings) {
+            return failure("IO_ERROR");
+        }
+        json!({"deleted": removed.id})
+    }
+
+    pub(crate) fn mcp_rotate(&mut self, token_id: &str) -> Value {
+        let Ok(mut settings) = self.settings.mcp() else {
+            return failure("IO_ERROR");
+        };
+        let Ok(token) = new_token() else {
+            return failure("IO_ERROR");
+        };
+        let Some(entry) = settings.tokens.iter_mut().find(|entry| entry.id == token_id) else {
+            return failure("TOKEN_NOT_FOUND");
+        };
+        entry.token = token.clone();
+        if !self.commit_mcp_settings(&settings) {
+            return failure("IO_ERROR");
+        }
+        json!({"id": token_id, "token": token})
+    }
+
+    pub(crate) fn mcp_reveal(&self, token_id: &str) -> Value {
         match self.settings.mcp() {
-            Ok(settings) => json!({"schema_version": 1, "token": settings.token}),
+            Ok(settings) => match settings.tokens.into_iter().find(|entry| entry.id == token_id) {
+                Some(entry) => json!({"id": entry.id, "token": entry.token}),
+                None => failure("TOKEN_NOT_FOUND"),
+            },
             Err(_) => failure("IO_ERROR"),
         }
     }
@@ -163,7 +291,7 @@ impl<H: McpHost + Clone + 'static> DaemonIngress<H> {
         let running = self
             .listener
             .as_ref()
-            .is_some_and(|(listener, _)| listener.state() == "running");
+            .is_some_and(|listener| listener.state() == "running");
         let reason = if !enabled || running {
             None
         } else if self.host.is_none() {
@@ -253,31 +381,22 @@ impl<H: McpHost + Clone + 'static> DaemonIngress<H> {
         status
     }
 
-    fn reconcile_listener(&mut self, token: Option<String>) {
-        let (Some(token), Some(host)) = (token, self.host.clone()) else {
+    fn reconcile_listener(&mut self, directory: Option<TokenDirectory>) {
+        let (Some(directory), Some(host)) = (directory, self.host.clone()) else {
             self.stop_listener();
             return;
         };
-        if let Some((listener, current)) = &mut self.listener {
+        if let Some(listener) = &self.listener {
             if listener.state() == "running" {
-                if *current != token {
-                    if listener.set_token(token.clone()).is_ok() {
-                        *current = token;
-                    } else {
-                        // A listener still holding the replaced token must not keep serving.
-                        self.stop_listener();
-                        self.listener_failed = true;
-                    }
-                }
                 return;
             }
             self.stop_listener();
         }
         let started = McpFacade::new(host, self.product_version.clone())
-            .and_then(|facade| McpListener::start(self.port, token.clone(), facade));
+            .and_then(|facade| McpListener::start(self.port, directory, facade));
         match started {
             Ok(listener) => {
-                self.listener = Some((listener, token));
+                self.listener = Some(listener);
                 self.listener_failed = false;
                 self.apply_remote();
             }
@@ -323,7 +442,7 @@ impl<H: McpHost + Clone + 'static> DaemonIngress<H> {
 
     fn apply_remote(&mut self) {
         let remote = self.remote.as_ref().map(|(server, _)| Arc::clone(server));
-        if let Some((listener, _)) = &self.listener
+        if let Some(listener) = &self.listener
             && listener.set_remote(remote).is_err()
         {
             // A listener that cannot drop a replaced configuration must not keep serving it.
@@ -432,7 +551,7 @@ impl<H: McpHost + Clone + 'static> DaemonIngress<H> {
         let listener_running = self
             .listener
             .as_ref()
-            .is_some_and(|(listener, _)| listener.state() == "running");
+            .is_some_and(|listener| listener.state() == "running");
         let local_mcp_enabled = self.settings.mcp().is_ok_and(|mcp| mcp.enabled);
         let running = self
             .remote
@@ -497,7 +616,7 @@ impl<H: McpHost + Clone + 'static> DaemonIngress<H> {
     }
 
     fn stop_listener(&mut self) {
-        if let Some((listener, _)) = self.listener.take() {
+        if let Some(listener) = self.listener.take() {
             listener.stop();
         }
         self.listener_failed = false;
@@ -513,13 +632,27 @@ impl<H: McpHost + Clone + 'static> DaemonIngress<H> {
 
 impl<H> Drop for DaemonIngress<H> {
     fn drop(&mut self) {
-        if let Some((listener, _)) = self.listener.take() {
+        if let Some(listener) = self.listener.take() {
             listener.stop();
         }
         if let Some((tunnel, _)) = self.tunnel.take() {
             tunnel.stop();
         }
     }
+}
+
+fn token_entries(settings: &McpSettings) -> Vec<TokenEntry> {
+    settings
+        .tokens
+        .iter()
+        .map(|token| TokenEntry {
+            id: token.id.clone(),
+            name: token.name.clone(),
+            enabled: token.enabled,
+            permissions: token.permissions,
+            token: token.token.clone(),
+        })
+        .collect()
 }
 
 fn failure(code: &str) -> Value {

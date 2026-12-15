@@ -9,18 +9,22 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.UUID
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 /** The native loopback listener as the settings controller drives it. */
 internal interface McpListenerPort {
-    fun start(port: Int, token: String): Boolean
-    fun setToken(token: String): Boolean
+    fun start(port: Int, tokens: String): Boolean
+    fun setTokens(tokens: String): Boolean
     fun stop(): Boolean
 
     /** `stopped`, `running`, or `failed` once serving ended by itself. */
@@ -28,10 +32,10 @@ internal interface McpListenerPort {
 }
 
 internal class NativeMcpListener(private val productVersion: String) : McpListenerPort {
-    override fun start(port: Int, token: String): Boolean =
-        NativeRuntime.nativeMcpStart(port, token, productVersion)
+    override fun start(port: Int, tokens: String): Boolean =
+        NativeRuntime.nativeMcpStart(port, tokens, productVersion)
 
-    override fun setToken(token: String): Boolean = NativeRuntime.nativeMcpSetToken(token)
+    override fun setTokens(tokens: String): Boolean = NativeRuntime.nativeMcpSetTokens(tokens)
 
     override fun stop(): Boolean = NativeRuntime.nativeMcpStop()
 
@@ -68,10 +72,29 @@ internal class AndroidMcpSettingsFileSystem : McpSettingsFileSystem {
     }
 }
 
+internal data class McpToken(
+    val id: String,
+    val name: String,
+    val enabled: Boolean,
+    val permissions: Set<String>,
+    val token: String,
+)
+
+internal val MCP_PERMISSIONS = listOf(
+    "context",
+    "filesystem",
+    "command",
+    "network",
+    "visual",
+    "android",
+    "automation",
+    "task_control",
+)
+
 /**
  * The only writer and in-memory authority of `mcp.json` (S-MCP-003). Every mutation holds one
- * lock and commits the file before the in-memory snapshot, the listener token or the UI reply
- * changes; enable and disable follow the S-MCP-004 foreground/listener order.
+ * lock and commits the file before the in-memory snapshot, the listener token directory or the UI
+ * reply changes; enable and disable follow the S-MCP-004 foreground/listener order.
  */
 internal class McpSettingsController(
     directory: File,
@@ -85,7 +108,7 @@ internal class McpSettingsController(
     private var committed: Committed? = null
     private var listenerFailure: String? = null
 
-    private data class Committed(val enabled: Boolean, val token: String)
+    private data class Committed(val enabled: Boolean, val tokens: List<McpToken>)
 
     val endpoint = "http://127.0.0.1:$port/mcp"
 
@@ -115,28 +138,88 @@ internal class McpSettingsController(
         }
     }
 
-    fun rotate(): String = synchronized(lock) {
-        val current = load().getOrElse { return IO_ERROR }
-        val next = commit(current.copy(token = newToken())).getOrElse { return IO_ERROR }
-        if (!listener.setToken(next.token)) {
-            // A listener still holding the replaced token must not outlive the acknowledgment.
-            listener.stop()
-            if (next.enabled) listenerFailure = MCP_LISTENER_FAILED
-        }
-        status(next)
-    }
-
-    fun reveal(): String = synchronized(lock) {
+    fun tokens(): String = synchronized(lock) {
         load().fold(
             { settings ->
                 buildJsonObject {
-                    put("schema_version", SCHEMA_VERSION)
-                    put("token", settings.token)
+                    put(
+                        "tokens",
+                        buildJsonArray { settings.tokens.forEach { add(metadata(it)) } },
+                    )
                 }.toString()
             },
-        ) { IO_ERROR }
+            { error("IO_ERROR") },
+        )
     }
 
+    fun create(name: String, permissions: List<String>): String = synchronized(lock) {
+        if (!validName(name) || !validPermissions(permissions)) return error("INVALID_CONFIG")
+        val current = load().getOrElse { return error("IO_ERROR") }
+        if (current.tokens.size >= MAX_TOKENS) return error("TOKEN_LIMIT")
+        val entry = McpToken(
+            id = UUID.randomUUID().toString(),
+            name = name,
+            enabled = true,
+            permissions = permissions.toSet(),
+            token = newToken(),
+        )
+        val next = commit(current.copy(tokens = current.tokens + entry)).getOrElse { return error("IO_ERROR") }
+        syncListenerTokens(next)
+        metadata(entry).toString()
+    }
+
+    fun update(id: String, name: String, permissions: List<String>, enabled: Boolean): String = synchronized(lock) {
+        if (!validName(name) || !validPermissions(permissions)) return error("INVALID_CONFIG")
+        val current = load().getOrElse { return error("IO_ERROR") }
+        val index = current.tokens.indexOfFirst { it.id == id }
+        if (index < 0) return error("TOKEN_NOT_FOUND")
+        val entry = current.tokens[index].copy(
+            name = name,
+            enabled = enabled,
+            permissions = permissions.toSet(),
+        )
+        val tokens = current.tokens.toMutableList().also { it[index] = entry }
+        val next = commit(current.copy(tokens = tokens)).getOrElse { return error("IO_ERROR") }
+        syncListenerTokens(next)
+        metadata(entry).toString()
+    }
+
+    fun delete(id: String): String = synchronized(lock) {
+        val current = load().getOrElse { return error("IO_ERROR") }
+        if (current.tokens.none { it.id == id }) return error("TOKEN_NOT_FOUND")
+        val next = commit(current.copy(tokens = current.tokens.filterNot { it.id == id }))
+            .getOrElse { return error("IO_ERROR") }
+        syncListenerTokens(next)
+        buildJsonObject { put("deleted", id) }.toString()
+    }
+
+    fun rotate(id: String): String = synchronized(lock) {
+        val current = load().getOrElse { return error("IO_ERROR") }
+        val index = current.tokens.indexOfFirst { it.id == id }
+        if (index < 0) return error("TOKEN_NOT_FOUND")
+        val secret = newToken()
+        val entry = current.tokens[index].copy(token = secret)
+        val tokens = current.tokens.toMutableList().also { it[index] = entry }
+        val next = commit(current.copy(tokens = tokens)).getOrElse { return error("IO_ERROR") }
+        syncListenerTokens(next)
+        buildJsonObject {
+            put("id", id)
+            put("token", secret)
+        }.toString()
+    }
+
+    fun reveal(id: String): String = synchronized(lock) {
+        load().fold(
+            { settings ->
+                val entry = settings.tokens.firstOrNull { it.id == id } ?: return@fold error("TOKEN_NOT_FOUND")
+                buildJsonObject {
+                    put("id", entry.id)
+                    put("token", entry.token)
+                }.toString()
+            },
+            { error("IO_ERROR") },
+        )
+    }
     /** Stops the listener with its Service, leaving the committed preference for the next UI bind. */
     fun suspendListener() = synchronized(lock) {
         listener.stop()
@@ -159,7 +242,7 @@ internal class McpSettingsController(
             listenerFailure = FGS_START_REJECTED
             return
         }
-        if (listener.start(port, settings.token)) {
+        if (listener.start(port, encodeTokens(settings.tokens))) {
             listenerFailure = null
         } else {
             listenerFailure = MCP_LISTENER_FAILED
@@ -176,7 +259,7 @@ internal class McpSettingsController(
             else -> LISTENER_STOPPED
         }
         return buildJsonObject {
-            put("schema_version", SCHEMA_VERSION)
+            put("schema_version", REPLY_SCHEMA_VERSION)
             put("enabled", settings.enabled)
             put("listener", state)
             if (state == LISTENER_FAILED) put("reason", reason)
@@ -187,10 +270,11 @@ internal class McpSettingsController(
 
     private fun load(): Result<Committed> {
         committed?.let { return Result.success(it) }
-        if (!file.exists()) return commit(Committed(enabled = false, token = newToken()))
+        if (!file.exists()) return commit(Committed(enabled = false, tokens = listOf(defaultToken())))
         return runCatching {
             check(fileSystem.isOwnerOnly(file))
-            decode(file.readText())
+            val text = file.readText()
+            decode(text) ?: commit(Committed(enabled = legacyEnabled(text), tokens = listOf(defaultToken()))).getOrThrow()
         }.onSuccess { committed = it }
     }
 
@@ -223,35 +307,138 @@ internal class McpSettingsController(
         committed = null
     }
 
+    private fun syncListenerTokens(settings: Committed) {
+        if (!listener.setTokens(encodeTokens(settings.tokens))) {
+            listener.stop()
+            if (settings.enabled) listenerFailure = MCP_LISTENER_FAILED
+        }
+    }
+
+    private fun metadata(token: McpToken) = buildJsonObject {
+        put("id", token.id)
+        put("name", token.name)
+        put("enabled", token.enabled)
+        put("permissions", buildJsonArray { token.permissions.forEach { add(JsonPrimitive(it)) } })
+    }
+
+    private fun error(code: String) = buildJsonObject {
+        put("schema_version", REPLY_SCHEMA_VERSION)
+        put("error", code)
+    }.toString()
+
+    private fun validName(name: String): Boolean =
+        name == name.trim() && name.isNotEmpty() && name.length <= NAME_MAX
+
+    private fun validPermissions(permissions: List<String>): Boolean =
+        permissions.distinct().size == permissions.size && permissions.all { it in MCP_PERMISSIONS }
+
+    private fun defaultToken(): McpToken = McpToken(
+        id = UUID.randomUUID().toString(),
+        name = "Default",
+        enabled = true,
+        permissions = MCP_PERMISSIONS.toSet(),
+        token = newToken(),
+    )
+
     private fun newToken(): String =
         Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(TOKEN_BYTES).also(random::nextBytes))
 
+    private fun encodeTokens(tokens: List<McpToken>): String =
+        buildJsonArray {
+            tokens.forEach { token ->
+                add(
+                    buildJsonObject {
+                        put("id", token.id)
+                        put("name", token.name)
+                        put("enabled", token.enabled)
+                        put("permissions", buildJsonArray { token.permissions.forEach { add(JsonPrimitive(it)) } })
+                        put("token", token.token)
+                    },
+                )
+            }
+        }.toString()
+
     private companion object {
         const val FILE_NAME = "mcp.json"
-        const val SCHEMA_VERSION = 1
+        const val FILE_SCHEMA_VERSION = 2
+        const val REPLY_SCHEMA_VERSION = 1
         const val TOKEN_BYTES = 32
+        const val MAX_TOKENS = 32
+        const val NAME_MAX = 64
         const val MCP_LISTENER_FAILED = "MCP_LISTENER_FAILED"
         const val FGS_START_REJECTED = "FGS_START_REJECTED"
         const val IO_ERROR = """{"schema_version":1,"error":"IO_ERROR"}"""
         private val TOKEN = Regex("[A-Za-z0-9_-]{43}")
+        private val UUID_V4 = Regex("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 
         fun encode(settings: Committed): String = buildJsonObject {
-            put("schema_version", SCHEMA_VERSION)
+            put("schema_version", FILE_SCHEMA_VERSION)
             put("enabled", settings.enabled)
-            put("token", settings.token)
+            put(
+                "tokens",
+                buildJsonArray {
+                    settings.tokens.forEach { token ->
+                        add(
+                            buildJsonObject {
+                                put("id", token.id)
+                                put("name", token.name)
+                                put("enabled", token.enabled)
+                                put("permissions", buildJsonArray { token.permissions.forEach { add(JsonPrimitive(it)) } })
+                                put("token", token.token)
+                            },
+                        )
+                    }
+                },
+            )
         }.toString()
 
-        fun decode(text: String): Committed {
-            val value = Json.parseToJsonElement(text).jsonObject
-            require(value.keys == setOf("schema_version", "enabled", "token"))
-            val version = value.getValue("schema_version").jsonPrimitive
-            require(!version.isString && version.content == SCHEMA_VERSION.toString())
+        fun decode(text: String): Committed? {
+            return runCatching {
+                val value = Json.parseToJsonElement(text).jsonObject
+                require(value.keys == setOf("schema_version", "enabled", "tokens"))
+                val version = value.getValue("schema_version").jsonPrimitive
+                require(!version.isString && version.content == FILE_SCHEMA_VERSION.toString())
+                val enabled = value.getValue("enabled").jsonPrimitive
+                require(!enabled.isString)
+                val tokens = value.getValue("tokens").jsonArray.map { parseToken(it.jsonObject) }
+                require(tokens.size <= MAX_TOKENS)
+                require(tokens.map { it.id }.distinct().size == tokens.size)
+                require(tokens.map { it.token }.distinct().size == tokens.size)
+                Committed(requireNotNull(enabled.booleanOrNull), tokens)
+            }.getOrNull()
+        }
+
+        fun parseToken(value: kotlinx.serialization.json.JsonObject): McpToken {
+            require(value.keys == setOf("id", "name", "enabled", "permissions", "token"))
+            val id = value.getValue("id") as JsonPrimitive
+            require(id.isString && UUID_V4.matches(id.content))
+            val name = value.getValue("name") as JsonPrimitive
+            require(name.isString && name.content.isNotEmpty() && name.content.length <= NAME_MAX && name.content.trim() == name.content)
             val enabled = value.getValue("enabled").jsonPrimitive
             require(!enabled.isString)
             val token = value.getValue("token") as JsonPrimitive
             require(token.isString && isToken(token.content))
-            return Committed(requireNotNull(enabled.booleanOrNull), token.content)
+            val permissions = value.getValue("permissions").jsonArray.map {
+                val permission = it.jsonPrimitive
+                require(permission.isString && permission.content in MCP_PERMISSIONS)
+                permission.content
+            }
+            require(permissions.distinct().size == permissions.size)
+            return McpToken(
+                id = id.content,
+                name = name.content,
+                enabled = requireNotNull(enabled.booleanOrNull),
+                permissions = permissions.toSet(),
+                token = token.content,
+            )
         }
+
+        fun legacyEnabled(text: String): Boolean =
+            runCatching {
+                val value = Json.parseToJsonElement(text).jsonObject
+                val enabled = value.getValue("enabled").jsonPrimitive
+                !enabled.isString && enabled.booleanOrNull == true
+            }.getOrDefault(false)
 
         fun isToken(value: String): Boolean =
             TOKEN.matches(value) && Base64.getUrlDecoder().decode(value).size == TOKEN_BYTES

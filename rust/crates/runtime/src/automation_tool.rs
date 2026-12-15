@@ -3,16 +3,17 @@
 //! revision and deletion rules stay with the Domain `AutomationSlot`.
 
 use crate::{
+    access::{Caller, OwnerAccess, ToolPermission, ToolPermissions, TokenAccess, owner_access_for, required_call_permission},
     ArtifactPort, AutomationExecutionRecord, AutomationRecord, CapabilityPort, ExecutionPort,
     HostControlPort, PersistencePort, RuntimeCore, RuntimeState,
 };
 use chrono::{DateTime, LocalResult, NaiveDateTime, SecondsFormat, TimeDelta, TimeZone, Utc};
 use contract::{
-    Automation, AutomationCall, AutomationDeleteInput, AutomationDeleteResult,
+    Automation, AutomationAction, AutomationCall, AutomationDeleteInput, AutomationDeleteResult,
     AutomationExecutionSummary, AutomationGetInput, AutomationGetResult, AutomationId,
-    AutomationListInput, AutomationListResult, AutomationRunInput, AutomationRunResult,
-    AutomationSaveInput, AutomationSetEnabledInput, AutomationSummary, AutomationTrigger,
-    ErrorCode, RequestId, True,
+    AutomationListInput, AutomationListResult, AutomationReassignOwnerInput, AutomationRunInput,
+    AutomationRunResult, AutomationSaveInput, AutomationSetEnabledInput, AutomationSummary,
+    AutomationTrigger, ErrorCode, RequestId, True,
 };
 use domain::{AutomationSlot, DeleteDisposition, DomainError};
 use std::{collections::BTreeMap, str::FromStr};
@@ -30,6 +31,7 @@ pub async fn handle_automation_public<P, A, E, C, H>(
     timestamp: String,
     now_ms: u64,
     business_admission_open: bool,
+    caller: Caller,
 ) -> Result<serde_json::Value, DomainError>
 where
     P: PersistencePort + 'static,
@@ -38,6 +40,12 @@ where
     C: CapabilityPort + 'static,
     H: HostControlPort + 'static,
 {
+    if !caller.permissions.contains(ToolPermission::Automation) {
+        return Err(DomainError::new(
+            ErrorCode::PermissionDenied,
+            "Caller lacks automation permission",
+        ));
+    }
     match call {
         AutomationCall::List(input) => {
             if !(1..=500).contains(&input.limit) {
@@ -45,7 +53,13 @@ where
                     "Automation list limit is out of bounds",
                 ));
             }
-            core.read_state(|state| list(state, &input)).await
+            let tokens = core.token_access();
+            core.state_transition(|state, _| {
+                let changed = disable_missing_owners(state, tokens.as_ref(), &timestamp);
+                let result = list(state, &input, &caller)?;
+                Ok((result, changed))
+            })
+            .await
         }
         AutomationCall::Get(input) => {
             if !(1..=100).contains(&input.history_limit) {
@@ -53,7 +67,13 @@ where
                     "Automation history limit is out of bounds",
                 ));
             }
-            core.read_state(|state| get(state, &input)).await
+            let tokens = core.token_access();
+            core.state_transition(|state, _| {
+                let changed = disable_missing_owners(state, tokens.as_ref(), &timestamp);
+                let result = get(state, &input, &caller)?;
+                Ok((result, changed))
+            })
+            .await
         }
         _ if !business_admission_open => Err(DomainError::new(
             ErrorCode::HostTransitionPending,
@@ -62,26 +82,47 @@ where
         AutomationCall::Save(input) => {
             let commit = commit_instant(&timestamp)?;
             core.retained_mutation(request_id, payload_sha256, now_ms, |state| {
-                save(state, input, &timestamp, commit)
+                match &input {
+                    AutomationSaveInput::Create(create) => {
+                        check_action_permissions(&create.action, &caller)?
+                    }
+                    AutomationSaveInput::Update(update) => {
+                        check_action_permissions(&update.action, &caller)?
+                    }
+                }
+                save(state, input, &timestamp, commit, &caller)
             })
             .await
         }
         AutomationCall::SetEnabled(input) => {
             let commit = commit_instant(&timestamp)?;
             core.retained_mutation(request_id, payload_sha256, now_ms, |state| {
-                set_enabled(state, input, &timestamp, commit)
+                set_enabled(state, input, &timestamp, commit, &caller)
             })
             .await
         }
         AutomationCall::Delete(input) => {
             core.retained_mutation(request_id, payload_sha256, now_ms, |state| {
-                delete(state, input, &timestamp)
+                delete(state, input, &timestamp, &caller)
             })
             .await
         }
         AutomationCall::Run(input) => {
             core.retained_mutation(request_id, payload_sha256, now_ms, |state| {
-                request_run(state, input, &timestamp)
+                request_run(state, input, &timestamp, &caller)
+            })
+            .await
+        }
+        AutomationCall::ReassignOwner(input) => {
+            if caller.token_id.is_some() {
+                return Err(DomainError::new(
+                    ErrorCode::PermissionDenied,
+                    "Only a system caller may reassign an Automation owner",
+                ));
+            }
+            let tokens = core.token_access();
+            core.retained_mutation(request_id, payload_sha256, now_ms, |state| {
+                reassign_owner(state, input, &timestamp, tokens.as_ref())
             })
             .await
         }
@@ -94,8 +135,9 @@ fn request_run(
     state: &mut RuntimeState,
     input: AutomationRunInput,
     timestamp: &str,
+    caller: &Caller,
 ) -> Result<serde_json::Value, DomainError> {
-    let index = visible_index(state, &input.automation_id)?;
+    let index = visible_index_for(state, &input.automation_id, caller)?;
     let record = &mut state.automations[index];
     if record.active_execution_id.is_some() || record.run_requested_at.is_some() {
         return Err(DomainError::new(
@@ -113,17 +155,24 @@ fn request_run(
 fn list(
     state: &RuntimeState,
     input: &AutomationListInput,
+    caller: &Caller,
 ) -> Result<serde_json::Value, DomainError> {
     let mut automations = state
         .automations
         .iter()
-        .filter(|record| record.deleted_at.is_none())
+        .filter(|record| {
+            record.deleted_at.is_none()
+                && caller.token_id.as_deref().is_none_or(|token_id| {
+                    record.automation.owner_token_id.as_deref() == Some(token_id)
+                })
+        })
         .map(|record| AutomationSummary {
             automation_id: record.automation.automation_id.clone(),
             name: record.automation.name.clone(),
             enabled: record.automation.enabled,
             revision: record.automation.revision,
             updated_at: record.automation.updated_at.clone(),
+            owner_token_id: record.automation.owner_token_id.clone(),
             last_execution: history(state, &record.automation.automation_id)
                 .into_iter()
                 .next(),
@@ -141,8 +190,12 @@ fn list(
     to_value(&AutomationListResult { automations })
 }
 
-fn get(state: &RuntimeState, input: &AutomationGetInput) -> Result<serde_json::Value, DomainError> {
-    let index = visible_index(state, &input.automation_id)?;
+fn get(
+    state: &RuntimeState,
+    input: &AutomationGetInput,
+    caller: &Caller,
+) -> Result<serde_json::Value, DomainError> {
+    let index = visible_index_for(state, &input.automation_id, caller)?;
     let mut history = history(state, &input.automation_id);
     history.truncate(input.history_limit as usize);
     to_value(&AutomationGetResult {
@@ -173,6 +226,7 @@ fn save(
     input: AutomationSaveInput,
     timestamp: &str,
     commit: DateTime<Utc>,
+    caller: &Caller,
 ) -> Result<serde_json::Value, DomainError> {
     match input {
         AutomationSaveInput::Create(input) => {
@@ -192,6 +246,7 @@ fn save(
                 revision: 1,
                 created_at: timestamp.to_owned(),
                 updated_at: timestamp.to_owned(),
+                owner_token_id: caller.token_id.clone(),
             };
             AutomationSlot::new(automation.clone())?;
             let next_due_at = scheduled_due(&automation, None, commit)?;
@@ -205,7 +260,7 @@ fn save(
             to_value(&automation)
         }
         AutomationSaveInput::Update(input) => {
-            let index = visible_index(state, &input.automation_id)?;
+            let index = visible_index_for(state, &input.automation_id, caller)?;
             let mut slot = definition_slot(state, index)?;
             slot.update_definition(
                 input.expected_revision,
@@ -225,8 +280,9 @@ fn set_enabled(
     input: AutomationSetEnabledInput,
     timestamp: &str,
     commit: DateTime<Utc>,
+    caller: &Caller,
 ) -> Result<serde_json::Value, DomainError> {
-    let index = visible_index(state, &input.automation_id)?;
+    let index = visible_index_for(state, &input.automation_id, caller)?;
     let mut slot = definition_slot(state, index)?;
     slot.set_enabled(input.expected_revision, input.enabled, timestamp.to_owned())?;
     apply_definition(&mut state.automations[index], &slot, commit)
@@ -236,8 +292,9 @@ fn delete(
     state: &mut RuntimeState,
     input: AutomationDeleteInput,
     timestamp: &str,
+    caller: &Caller,
 ) -> Result<serde_json::Value, DomainError> {
-    let index = visible_index(state, &input.automation_id)?;
+    let index = visible_index_for(state, &input.automation_id, caller)?;
     let mut slot = definition_slot(state, index)?;
     match slot.delete(input.expected_revision, timestamp.to_owned())? {
         DeleteDisposition::RemovedImmediately => {
@@ -271,6 +328,123 @@ fn visible_index(state: &RuntimeState, automation_id: &AutomationId) -> Result<u
             record.deleted_at.is_none() && &record.automation.automation_id == automation_id
         })
         .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "Automation not found"))
+}
+
+/// Token callers only see their own definitions; other token ids, legacy records and system records
+/// answer NOT_FOUND rather than leaking existence. Full callers see every visible definition.
+fn visible_index_for(
+    state: &RuntimeState,
+    automation_id: &AutomationId,
+    caller: &Caller,
+) -> Result<usize, DomainError> {
+    let index = visible_index(state, automation_id)?;
+    if let Some(token_id) = caller.token_id.as_deref() {
+        let owner = state.automations[index].automation.owner_token_id.as_deref();
+        if owner != Some(token_id) {
+            return Err(DomainError::new(ErrorCode::NotFound, "Automation not found"));
+        }
+    }
+    Ok(index)
+}
+
+fn collect_required_permissions(action: &AutomationAction, required: &mut ToolPermissions) {
+    match action {
+        AutomationAction::Call { call, .. } => {
+            *required = required.with(required_call_permission(call));
+        }
+        AutomationAction::Sequence { children } => {
+            for child in children {
+                collect_required_permissions(child, required);
+            }
+        }
+        AutomationAction::Conditional {
+            then, else_action, ..
+        } => {
+            collect_required_permissions(then, required);
+            if let Some(else_action) = else_action {
+                collect_required_permissions(else_action, required);
+            }
+        }
+        AutomationAction::Repeat { action, .. } => {
+            collect_required_permissions(action, required);
+        }
+        AutomationAction::Delay { .. } | AutomationAction::SetState { .. } => {}
+    }
+}
+
+/// Rejects saving a definition whose steps need permissions the caller does not hold now.
+fn check_action_permissions(action: &AutomationAction, caller: &Caller) -> Result<(), DomainError> {
+    if caller.is_full() {
+        return Ok(());
+    }
+    let mut required = ToolPermissions::NONE;
+    collect_required_permissions(action, &mut required);
+    if caller.permissions.contains_all(required) {
+        Ok(())
+    } else {
+        Err(DomainError::new(
+            ErrorCode::PermissionDenied,
+            "Caller lacks a tool permission required by an Automation step",
+        ))
+    }
+}
+
+/// Management reads persist Missing owners as disabled while keeping their records and history.
+fn disable_missing_owners(
+    state: &mut RuntimeState,
+    access: &dyn TokenAccess,
+    timestamp: &str,
+) -> bool {
+    let mut changed = false;
+    for record in &mut state.automations {
+        if record.deleted_at.is_some()
+            || !record.automation.enabled
+            || record.automation.owner_token_id.is_none()
+        {
+            continue;
+        }
+        let missing = record
+            .automation
+            .owner_token_id
+            .as_deref()
+            .is_some_and(|owner| matches!(owner_access_for(access, owner), OwnerAccess::Missing));
+        if missing {
+            record.automation.enabled = false;
+            record.automation.revision = record.automation.revision.saturating_add(1);
+            record.automation.updated_at = timestamp.to_owned();
+            record.next_due_at = None;
+            record.run_requested_at = None;
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn reassign_owner(
+    state: &mut RuntimeState,
+    input: AutomationReassignOwnerInput,
+    timestamp: &str,
+    access: &dyn TokenAccess,
+) -> Result<serde_json::Value, DomainError> {
+    if !matches!(
+        owner_access_for(access, &input.owner_token_id),
+        OwnerAccess::Active(_)
+    ) {
+        return Err(DomainError::new(
+            ErrorCode::NotFound,
+            "Owner token is not an enabled local token",
+        ));
+    }
+    let index = visible_index(state, &input.automation_id)?;
+    let record = &mut state.automations[index];
+    record.automation.owner_token_id = Some(input.owner_token_id);
+    record.automation.revision = record
+        .automation
+        .revision
+        .checked_add(1)
+        .ok_or_else(|| DomainError::new(ErrorCode::ResourceLimit, "revision exhausted"))?;
+    record.automation.updated_at = timestamp.to_owned();
+    to_value(&record.automation)
 }
 
 /// Rebuilds the Domain slot for a visible record, including its active execution ownership, so

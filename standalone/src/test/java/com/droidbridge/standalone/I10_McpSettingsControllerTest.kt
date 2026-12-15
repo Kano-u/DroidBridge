@@ -9,7 +9,10 @@ import java.io.File
 import java.nio.file.Files
 import java.util.Base64
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
@@ -33,158 +36,216 @@ class I10_McpSettingsControllerTest {
 
     private fun controller() = McpSettingsController(directory, listener, DEBUG_PORT, fileSystem)
 
-    private fun file(): Map<String, Any> {
+    private fun file(): JsonObject {
         val value = Json.parseToJsonElement(File(directory, "mcp.json").readText()).jsonObject
-        assertEquals(setOf("schema_version", "enabled", "token"), value.keys)
-        return mapOf(
-            "enabled" to value.getValue("enabled").jsonPrimitive.boolean,
-            "token" to value.getValue("token").jsonPrimitive.content,
-        )
+        assertEquals(setOf("schema_version", "enabled", "tokens"), value.keys)
+        assertEquals("2", value.getValue("schema_version").jsonPrimitive.content)
+        return value
     }
 
-    @Test
-    fun I10_G06_missingFileIsCreatedDisabledWithAFreshOwnerOnlyToken() {
-        val reply = requireNotNull(McpSettingsReplies.settings(controller().settings()))
+    private fun fileTokens(): List<JsonObject> =
+        (file().getValue("tokens") as JsonArray).map { it.jsonObject }
 
+    private fun listenerTokens(): List<JsonObject> =
+        (Json.parseToJsonElement(requireNotNull(listener.tokens)) as JsonArray).map { it.jsonObject }
+
+    @Test
+    fun I10_G06_missingFileIsCreatedDisabledWithAFreshDefaultToken() {
+        val reply = requireNotNull(McpSettingsReplies.settings(controller().settings()))
         assertFalse(reply.enabled)
         assertEquals(McpListenerState.Stopped, reply.listener)
         assertEquals("http://127.0.0.1:18765/mcp", reply.endpoint)
         assertEquals("2026-07-28", reply.protocolVersion)
-        val token = file()["token"] as String
-        assertEquals(32, Base64.getUrlDecoder().decode(token).size)
-        assertFalse(token.contains('='))
+
+        val token = fileTokens().single()
+        assertEquals("Default", token.getValue("name").jsonPrimitive.content)
+        assertEquals("true", token.getValue("enabled").jsonPrimitive.content)
+        val secret = token.getValue("token").jsonPrimitive.content
+        assertEquals(32, Base64.getUrlDecoder().decode(secret).size)
+        assertFalse(secret.contains('='))
+        val listed = requireNotNull(McpSettingsReplies.tokens(controller().tokens())).single()
+        assertEquals("Default", listed.name)
+        assertEquals(8, listed.permissions.size)
+        assertFalse(controller().settings().contains(secret))
         assertTrue(fileSystem.restricted.isNotEmpty())
         assertFalse(File(directory, "mcp.json.tmp").exists())
-        // The settings reply never carries the token.
-        assertFalse(controller().settings().contains(token))
     }
 
     @Test
-    fun I10_G06_enableCommitsThenTakesForegroundThenBindsTheCommittedToken() {
+    fun I10_G06_enableCommitsThenTakesForegroundThenBindsCommittedTokens() {
         val controller = controller()
         val reply = requireNotNull(McpSettingsReplies.settings(controller.setEnabled(true, foreground::add)))
-
         assertTrue(reply.enabled)
         assertEquals(McpListenerState.Running, reply.listener)
         assertEquals(listOf(true), foreground)
-        assertEquals(true, file()["enabled"])
-        assertEquals(file()["token"], listener.token)
+        assertEquals("true", file().getValue("enabled").jsonPrimitive.content)
+        assertEquals(fileTokens(), listenerTokens())
         assertEquals(listOf("commit", "foreground", "start"), fileSystem.events.take(1) + listener.events)
 
         val disabled = requireNotNull(McpSettingsReplies.settings(controller.setEnabled(false, foreground::add)))
         assertFalse(disabled.enabled)
         assertEquals(McpListenerState.Stopped, disabled.listener)
         assertEquals(listOf(true, false), foreground)
-        assertEquals(false, file()["enabled"])
+        assertEquals("false", file().getValue("enabled").jsonPrimitive.content)
     }
 
     @Test
-    fun I10_G06_listenerAndForegroundFailuresKeepEnabledCommittedWithTheirReasons() {
+    fun I10_G06_listenerAndForegroundFailuresKeepEnabledCommittedWithReasons() {
         val rejecting = McpSettingsController(directory, listener, DEBUG_PORT, fileSystem)
         val rejected = requireNotNull(
             McpSettingsReplies.settings(rejecting.setEnabled(true) { throw IllegalStateException("background") }),
         )
         assertEquals(McpListenerState.Failed, rejected.listener)
         assertEquals("FGS_START_REJECTED", rejected.reason)
-        assertEquals(true, file()["enabled"])
-        assertNull(listener.token)
+        assertEquals("true", file().getValue("enabled").jsonPrimitive.content)
+        assertNull(listener.tokens)
 
         listener.bindable = false
         val failed = requireNotNull(McpSettingsReplies.settings(controller().setEnabled(true, foreground::add)))
         assertEquals(McpListenerState.Failed, failed.listener)
         assertEquals("MCP_LISTENER_FAILED", failed.reason)
-        // The keeper reason is released when no listener needs it.
         assertEquals(listOf(true, false), foreground)
     }
 
     @Test
-    fun I10_G06_rotationCommitsBeforeReplacingTheAcceptedToken() {
+    fun I10_G06_tokenLifecycleCommitsBeforeUpdatingListener() {
         val controller = controller()
         controller.setEnabled(true, foreground::add)
-        val old = requireNotNull(McpSettingsReplies.token(controller.reveal()))
+        val first = fileTokens().single()
+        val firstId = first.getValue("id").jsonPrimitive.content
+        val oldSecret = first.getValue("token").jsonPrimitive.content
 
-        controller.rotate()
-        val rotated = requireNotNull(McpSettingsReplies.token(controller.reveal()))
-        assertNotEquals(old, rotated)
-        assertEquals(rotated, file()["token"])
-        assertEquals(rotated, listener.token)
+        val created = requireNotNull(McpSettingsReplies.tokenMetadata(
+            controller.create("Second", listOf("context", "filesystem")),
+        ))
+        assertEquals("Second", created.name)
+        assertEquals(listOf("context", "filesystem"), created.permissions)
+        assertEquals(2, fileTokens().size)
+        assertEquals(fileTokens(), listenerTokens())
+        val secondId = created.id
+        val secondSecret = requireNotNull(McpSettingsReplies.token(controller.reveal(secondId))).token
 
-        // A failed commit leaves the file, the snapshot and the listener token unchanged.
+        val updated = requireNotNull(McpSettingsReplies.tokenMetadata(
+            controller.update(secondId, "Renamed", listOf("network"), false),
+        ))
+        assertEquals("Renamed", updated.name)
+        assertFalse(updated.enabled)
+        assertEquals(listOf("network"), updated.permissions)
+        assertEquals(fileTokens(), listenerTokens())
+        assertEquals(secondSecret, listenerTokens().first { it.getValue("id").jsonPrimitive.content == secondId }
+            .getValue("token").jsonPrimitive.content)
+
+        val rotated = requireNotNull(McpSettingsReplies.token(controller.rotate(secondId)))
+        assertEquals(secondId, rotated.id)
+        assertNotEquals(secondSecret, rotated.token)
+        assertEquals(rotated.token, listenerTokens().first { it.getValue("id").jsonPrimitive.content == secondId }
+            .getValue("token").jsonPrimitive.content)
+        assertEquals(oldSecret, fileTokens().first { it.getValue("id").jsonPrimitive.content == firstId }
+            .getValue("token").jsonPrimitive.content)
+
+        val beforeFailure = File(directory, "mcp.json").readText()
+        val listenerBeforeFailure = listener.tokens
         fileSystem.failRestrict = true
-        assertEquals(IO_ERROR, controller.rotate())
+        assertEquals(IO_ERROR, controller.create("Third", listOf("context")))
+        assertEquals(IO_ERROR, controller.update(firstId, "Changed", listOf("context"), true))
+        assertEquals(IO_ERROR, controller.delete(firstId))
+        assertEquals(IO_ERROR, controller.rotate(firstId))
         fileSystem.failRestrict = false
-        assertEquals(rotated, listener.token)
-        assertEquals(rotated, McpSettingsReplies.token(controller.reveal()))
+        assertEquals(beforeFailure, File(directory, "mcp.json").readText())
+        assertEquals(listenerBeforeFailure, listener.tokens)
+
+        assertEquals(secondId, controller.delete(secondId)
+            .let { Json.parseToJsonElement(it).jsonObject.getValue("deleted").jsonPrimitive.content })
+        assertEquals(1, fileTokens().size)
+        assertEquals(fileTokens(), listenerTokens())
+        assertEquals("{\"schema_version\":1,\"error\":\"TOKEN_NOT_FOUND\"}", controller.reveal(secondId))
+        assertEquals("TOKEN_NOT_FOUND", Json.parseToJsonElement(controller.rotate(secondId)).jsonObject
+            .getValue("error").jsonPrimitive.content)
     }
 
     @Test
-    fun I10_G06_malformedOrExposedSettingsFailEveryMethodAndNeverStartTheListener() {
+    fun I10_G06_malformedOrLegacySettingsResetToDefaultWithoutStartingListener() {
+        val legacy = "{\"schema_version\":1,\"enabled\":true,\"token\":\"$VALID_TOKEN\"}"
+        File(directory, "mcp.json").writeText(legacy)
+        val controller = controller()
+        val reply = requireNotNull(McpSettingsReplies.settings(controller.settings()))
+        assertTrue(reply.enabled)
+        assertEquals(McpListenerState.Stopped, reply.listener)
+        assertEquals(1, fileTokens().size)
+        assertEquals("Default", fileTokens().single().getValue("name").jsonPrimitive.content)
+        assertTrue(listener.events.isEmpty())
+        assertTrue(foreground.isEmpty())
+
         for (content in listOf(
-            "{\"schema_version\":1,\"enabled\":true}",
-            "{\"schema_version\":2,\"enabled\":true,\"token\":\"$VALID_TOKEN\"}",
-            "{\"schema_version\":1,\"enabled\":\"true\",\"token\":\"$VALID_TOKEN\"}",
-            "{\"schema_version\":1,\"enabled\":true,\"token\":\"short\"}",
+            "{\"schema_version\":2,\"enabled\":true}",
+            "{\"schema_version\":2,\"enabled\":\"true\",\"tokens\":[]}",
             "not json",
         )) {
             File(directory, "mcp.json").writeText(content)
-            val controller = controller()
-            assertEquals(content, IO_ERROR, controller.settings())
-            assertEquals(content, IO_ERROR, controller.setEnabled(true, foreground::add))
-            assertEquals(content, IO_ERROR, controller.rotate())
-            assertEquals(content, IO_ERROR, controller.reveal())
-            controller.restore(foreground::add)
-            assertEquals(content, File(directory, "mcp.json").readText())
+            val malformed = McpSettingsController(directory, listener, DEBUG_PORT, fileSystem)
+            val reset = requireNotNull(McpSettingsReplies.settings(malformed.settings()))
+            assertEquals(McpListenerState.Stopped, reset.listener)
+            assertEquals(1, fileTokens().size)
+            assertTrue(listener.events.isEmpty())
         }
+
         fileSystem.ownerOnly = false
-        File(directory, "mcp.json").writeText("{\"schema_version\":1,\"enabled\":true,\"token\":\"$VALID_TOKEN\"}")
-        assertEquals(IO_ERROR, controller().settings())
+        val exposed = McpSettingsController(directory, listener, DEBUG_PORT, fileSystem)
+        assertEquals(IO_ERROR, exposed.settings())
+        assertEquals(IO_ERROR, exposed.tokens())
         assertTrue(listener.events.isEmpty())
-        assertTrue(foreground.isEmpty())
     }
 
     @Test
     fun I10_G06_restoreStartsOnlyAnEnabledStoppedListener() {
-        File(directory, "mcp.json").writeText("{\"schema_version\":1,\"enabled\":false,\"token\":\"$VALID_TOKEN\"}")
-        controller().restore(foreground::add)
+        val disabled = controller()
+        disabled.setEnabled(false, foreground::add)
+        listener.events.clear()
+        foreground.clear()
+        disabled.suspendListener()
+        disabled.restore(foreground::add)
         assertTrue(listener.events.isEmpty())
 
-        File(directory, "mcp.json").writeText("{\"schema_version\":1,\"enabled\":true,\"token\":\"$VALID_TOKEN\"}")
-        val controller = controller()
-        controller.restore(foreground::add)
+        val enabled = controller()
+        enabled.setEnabled(true, foreground::add)
+        listener.events.clear()
+        foreground.clear()
+        enabled.suspendListener()
+        enabled.restore(foreground::add)
         assertEquals(listOf("foreground", "start"), listener.events)
-        assertEquals(VALID_TOKEN, listener.token)
-        controller.restore(foreground::add)
+        assertEquals(fileTokens(), listenerTokens())
+        enabled.restore(foreground::add)
         assertEquals(listOf("foreground", "start"), listener.events)
 
-        controller.suspendListener()
-        assertEquals(McpListenerState.Stopped, McpSettingsReplies.settings(controller.settings())?.listener)
-        assertEquals(true, file()["enabled"])
+        enabled.suspendListener()
+        assertEquals(McpListenerState.Stopped, McpSettingsReplies.settings(enabled.settings())?.listener)
+        assertEquals("true", file().getValue("enabled").jsonPrimitive.content)
     }
 
     private inner class FakeListener : McpListenerPort {
-        var token: String? = null
+        var tokens: String? = null
         var bindable = true
         private var running = false
         val events = mutableListOf<String>()
 
-        override fun start(port: Int, token: String): Boolean {
+        override fun start(port: Int, tokens: String): Boolean {
             assertEquals(DEBUG_PORT, port)
-            // The keeper reason is always taken before the bind.
             events += "foreground".takeIf { foreground.lastOrNull() == true } ?: "start-without-foreground"
             events += "start"
             if (!bindable) return false
-            this.token = token
+            this.tokens = tokens
             running = true
             return true
         }
 
-        override fun setToken(token: String): Boolean {
-            if (running) this.token = token
+        override fun setTokens(tokens: String): Boolean {
+            if (running) this.tokens = tokens
             return true
         }
 
         override fun stop(): Boolean {
             running = false
+            tokens = null
             return true
         }
 

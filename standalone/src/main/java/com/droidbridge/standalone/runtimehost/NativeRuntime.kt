@@ -4,8 +4,8 @@ internal object NativeRuntime {
     external fun nativeStart(canonicalBase: String, environmentJson: String): String
     external fun nativeSubmit(envelope: ByteArray): ByteArray
     external fun nativeQueryArtifacts(query: ByteArray, descriptor: IntArray): ByteArray?
-    external fun nativeMcpStart(port: Int, token: String, productVersion: String): Boolean
-    external fun nativeMcpSetToken(token: String): Boolean
+    external fun nativeMcpStart(port: Int, tokens: String, productVersion: String): Boolean
+    external fun nativeMcpSetTokens(tokens: String): Boolean
     external fun nativeMcpStop(): Boolean
     external fun nativeMcpState(): String?
     external fun nativeTunnelStart(tunnelId: String, apiKey: String, productVersion: String): Boolean

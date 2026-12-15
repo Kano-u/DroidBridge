@@ -84,6 +84,7 @@ fn automation(action: AutomationAction) -> Automation {
     Automation {
         automation_id: uuid("20000000-0000-4000-8000-000000000001"),
         name: "bounded".to_owned(),
+        owner_token_id: None,
         enabled: true,
         trigger: AutomationTrigger::Event {
             name: "runtime.ready".to_owned(),

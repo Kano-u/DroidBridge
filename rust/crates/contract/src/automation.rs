@@ -15,6 +15,9 @@ fn d100() -> u32 {
 fn d10s() -> u64 {
     10_000
 }
+fn legacy_missing_owner() -> Option<String> {
+    Some(String::new())
+}
 
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, tag = "type")]
@@ -324,6 +327,10 @@ pub struct Automation {
     pub revision: u64,
     pub created_at: String,
     pub updated_at: String,
+    /// Creating local token id, or null for a full/system caller. A legacy record
+    /// upgraded without this field carries an empty id and is treated as Missing.
+    #[serde(default = "legacy_missing_owner")]
+    pub owner_token_id: Option<String>,
 }
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -347,6 +354,7 @@ pub struct AutomationSummary {
     pub enabled: bool,
     pub revision: u64,
     pub updated_at: String,
+    pub owner_token_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_execution: Option<AutomationExecutionSummary>,
 }
@@ -434,6 +442,13 @@ pub struct AutomationDeleteResult {
     pub automation_id: AutomationId,
     pub deleted: crate::True,
     pub previous_revision: u64,
+}
+
+#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationReassignOwnerInput {
+    pub automation_id: AutomationId,
+    pub owner_token_id: String,
 }
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

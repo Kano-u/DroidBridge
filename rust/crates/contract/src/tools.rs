@@ -1637,6 +1637,8 @@ pub enum AutomationCall {
     Delete(AutomationDeleteInput),
     #[serde(rename = "run")]
     Run(AutomationRunInput),
+    #[serde(rename = "reassign_owner")]
+    ReassignOwner(AutomationReassignOwnerInput),
 }
 pub const ROOT_TOOL_ORDER: [MotherTool; 8] = [
     MotherTool::Context,
@@ -1656,7 +1658,7 @@ pub struct ActionSpec {
     pub capability_requirement: &'static str,
 }
 
-pub const ACTION_SPECS: [ActionSpec; 31] = [
+pub const ACTION_SPECS: [ActionSpec; 32] = [
     ActionSpec {
         tool: "context",
         action: "status",
@@ -1822,6 +1824,12 @@ pub const ACTION_SPECS: [ActionSpec; 31] = [
     ActionSpec {
         tool: "automation",
         action: "run",
+        automation_compatible: false,
+        capability_requirement: "none",
+    },
+    ActionSpec {
+        tool: "automation",
+        action: "reassign_owner",
         automation_compatible: false,
         capability_requirement: "none",
     },

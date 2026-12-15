@@ -3,6 +3,7 @@
 //! budget waits through CLOCK_BOOTTIME timers that keep counting while the device is suspended.
 
 use crate::{
+    access::{OwnerAccess, ToolPermission, ToolPermissions, owner_access_for, required_call_permission},
     AUTOMATION_EXECUTION_ACTION, AdmittedAutomationExecution, ArtifactPort, AutomationEffects,
     AutomationExecutionOutcome, AutomationInterpreter, CallOutcome, CapabilityPort, ExecutionPort,
     FilesystemPreflightPort, HostControlPort, PersistencePort, PortFuture, RuntimeCore,
@@ -255,6 +256,7 @@ where
             automation_id: admitted.automation_id.clone(),
             execution_id: execution_id.clone(),
             started_boot_ms,
+            owner_token_id: admitted.owner_token_id.clone(),
             cancellation,
             cleanup_unverified: false,
         };
@@ -302,6 +304,7 @@ struct ExecutionEffects<'a, P, A, E, C, H, K> {
     automation_id: AutomationId,
     execution_id: ExecutionId,
     started_boot_ms: u64,
+    owner_token_id: Option<String>,
     cancellation: Arc<AutomationCancellation>,
     cleanup_unverified: bool,
 }
@@ -465,6 +468,62 @@ where
         }
         Ok(())
     }
+    /// Re-queries the owner token's current permissions immediately before one step Call, so a
+    /// grant, revoke, disable or deletion takes effect on the next step without restarting.
+    async fn check_step_permission(
+        &mut self,
+        call: &AutomationCompatibleCall,
+    ) -> Result<(), DomainError> {
+        let Some(owner) = self.owner_token_id.as_deref() else {
+            return Ok(());
+        };
+        let access = self.core.token_access();
+        match owner_access_for(access.as_ref(), owner) {
+            OwnerAccess::Active(permissions) => {
+                let required = ToolPermissions::NONE
+                    .with(ToolPermission::Automation)
+                    .with(required_call_permission(call));
+                if permissions.contains_all(required) {
+                    Ok(())
+                } else {
+                    Err(DomainError::new(
+                        ErrorCode::PermissionDenied,
+                        "Automation owner token lacks a required tool permission",
+                    ))
+                }
+            }
+            OwnerAccess::Disabled => Err(DomainError::new(
+                ErrorCode::PermissionDenied,
+                "Automation owner token is disabled",
+            )),
+            OwnerAccess::Missing => {
+                let automation_id = self.automation_id.clone();
+                let (timestamp, _) = self.clock.wall()?;
+                self.core
+                    .state_transition(move |state, _| {
+                        if let Some(record) = state.automations.iter_mut().find(|record| {
+                            record.deleted_at.is_none()
+                                && &record.automation.automation_id == &automation_id
+                        }) && record.automation.enabled
+                        {
+                            record.automation.enabled = false;
+                            record.automation.revision =
+                                record.automation.revision.saturating_add(1);
+                            record.automation.updated_at = timestamp;
+                            record.next_due_at = None;
+                            record.run_requested_at = None;
+                            return Ok(((), true));
+                        }
+                        Ok(((), false))
+                    })
+                    .await?;
+                Err(DomainError::new(
+                    ErrorCode::PermissionDenied,
+                    "Automation owner token is missing",
+                ))
+            }
+        }
+    }
 }
 
 impl<P, A, E, C, H, K> AutomationEffects for ExecutionEffects<'_, P, A, E, C, H, K>
@@ -497,6 +556,7 @@ where
         call: &'b AutomationCompatibleCall,
     ) -> PortFuture<'b, Result<CallOutcome, DomainError>> {
         Box::pin(async move {
+            self.check_step_permission(call).await?;
             if let AutomationCompatibleCall::Visual {
                 call: AutomationVisualCall::Element(input),
             } = call

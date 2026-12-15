@@ -12,8 +12,12 @@ interface IDroidBridgeRuntime {
     boolean requestShizukuAuthorization();
     String getMcpSettings();
     String setMcpEnabled(boolean enabled);
-    String rotateMcpToken();
-    String revealMcpToken();
+    String getMcpTokens();
+    String createMcpToken(String name, String permissionsJson);
+    String updateMcpToken(String id, String name, String permissionsJson, boolean enabled);
+    String deleteMcpToken(String id);
+    String rotateMcpToken(String tokenId);
+    String revealMcpToken(String tokenId);
     String getTunnelSettings();
     String configureTunnel(String tunnelId, String apiKey);
     String setTunnelEnabled(boolean enabled);

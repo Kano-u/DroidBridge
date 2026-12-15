@@ -256,7 +256,8 @@ fn activate_app_host(
         capabilities,
         host_control,
     )
-    .with_network_default_event_source(network_event_source);
+    .with_network_default_event_source(network_event_source)
+    .with_token_access(Arc::new(crate::mcp_listener::token_directory()));
     let async_runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()

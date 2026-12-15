@@ -169,6 +169,12 @@
       "tool": "automation"
     },
     {
+      "action": "reassign_owner",
+      "automation_compatible": false,
+      "capability_requirement": "none",
+      "tool": "automation"
+    },
+    {
       "action": "list",
       "automation_compatible": false,
       "capability_requirement": "none",
@@ -284,6 +290,9 @@
     ],
     "automation.list": [
       "result.automation.list"
+    ],
+    "automation.reassign_owner": [
+      "result.automation.reassign_owner"
     ],
     "automation.run": [
       "result.automation.run"

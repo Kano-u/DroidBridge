@@ -146,9 +146,22 @@ class DroidBridgeClient(
     /** Returns only after the listener is live or has failed (S-MCP-004). */
     override suspend fun setMcpEnabled(enabled: Boolean): String = mcpCall { it.setMcpEnabled(enabled) }
 
-    override suspend fun rotateMcpToken(): String = mcpCall(IDroidBridgeRuntime::rotateMcpToken)
+    override suspend fun mcpTokens(): String = mcpCall(IDroidBridgeRuntime::getMcpTokens)
 
-    override suspend fun revealMcpToken(): String = mcpCall(IDroidBridgeRuntime::revealMcpToken)
+    override suspend fun createMcpToken(name: String, permissions: Set<String>): String =
+        mcpCall { it.createMcpToken(name, permissionsJson(permissions)) }
+
+    override suspend fun updateMcpToken(id: String, name: String, permissions: Set<String>, enabled: Boolean): String =
+        mcpCall { it.updateMcpToken(id, name, permissionsJson(permissions), enabled) }
+
+    override suspend fun deleteMcpToken(id: String): String = mcpCall { it.deleteMcpToken(id) }
+
+    override suspend fun rotateMcpToken(tokenId: String): String = mcpCall { it.rotateMcpToken(tokenId) }
+
+    override suspend fun revealMcpToken(tokenId: String): String = mcpCall { it.revealMcpToken(tokenId) }
+
+    private fun permissionsJson(permissions: Set<String>): String =
+        org.json.JSONArray(permissions.sorted()).toString()
 
     override suspend fun tunnelSettings(): String = mcpCall(IDroidBridgeRuntime::getTunnelSettings)
 

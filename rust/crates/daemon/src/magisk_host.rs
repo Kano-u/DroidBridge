@@ -225,6 +225,7 @@ impl MagiskHost {
         sdk_int: u32,
         owner: RuntimeOwner,
         recycle: Arc<crate::recycle::Recycle>,
+        directory: runtime::TokenDirectory,
     ) -> Result<Self, DomainError> {
         let instance_id = new_uuid()?;
         let boot_id = read_boot_id()?;
@@ -422,7 +423,8 @@ impl MagiskHost {
             capabilities,
             host_control,
         )
-        .with_network_default_event_source(Arc::new(NativeNetworkDefaultEventSource::default()));
+        .with_network_default_event_source(Arc::new(NativeNetworkDefaultEventSource::default()))
+        .with_token_access(Arc::new(directory));
         let async_runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()

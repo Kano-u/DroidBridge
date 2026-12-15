@@ -5,6 +5,7 @@ import com.droidbridge.ui.diagnostics.DiagnosticsExporter
 import com.droidbridge.ui.product.about.LicenseEntry
 import com.droidbridge.ui.product.about.ProductInfo
 import com.droidbridge.ui.product.automation.AutomationRepository
+import com.droidbridge.ui.product.mcp.McpSettingsReplies
 import com.droidbridge.ui.product.settings.AppSettings
 import com.droidbridge.ui.product.tasks.TaskRepository
 import kotlinx.serialization.json.buildJsonObject
@@ -28,7 +29,10 @@ class AppGraph(application: Application) {
         packageName = application.packageName,
         socketName = "droidbridge.${application.packageName}.u0.v1",
     )
-    val automations = AutomationRepository(submit = { envelope -> connection.submit(envelope) })
+    val automations = AutomationRepository(
+        submit = { envelope -> connection.submit(envelope) },
+        loadTokens = { connection.mcpTokens().let(McpSettingsReplies::tokens).orEmpty() },
+    )
     val tasks = TaskRepository(submit = { envelope -> connection.submit(envelope) })
 
     val versionName: String =

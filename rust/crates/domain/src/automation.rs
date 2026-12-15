@@ -594,6 +594,7 @@ impl AutomationSlot {
             revision,
             created_at: current.created_at.clone(),
             updated_at,
+            owner_token_id: current.owner_token_id.clone(),
         };
         validate_automation(&candidate)?;
         self.record = Some(candidate);

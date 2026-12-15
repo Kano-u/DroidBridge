@@ -326,6 +326,44 @@ fun AutomationDetailRoute(
                             },
                         )
                     }
+                    item(key = "owner") {
+                        val ownerId = detail.ownerTokenId
+                        val ownerToken = state.tokens.firstOrNull { it.id == ownerId }
+                        val ownerMissing = ownerId != null && ownerToken == null
+                        ListItem(
+                            headlineContent = {
+                                Text(
+                                    when {
+                                        ownerId == null -> stringResource(R.string.automation_owner_system)
+                                        ownerToken != null -> ownerToken.name
+                                        else -> stringResource(R.string.automation_owner_missing)
+                                    },
+                                )
+                            },
+                            supportingContent = {
+                                when {
+                                    ownerMissing -> Text(ownerId.orEmpty())
+                                    ownerToken != null && !ownerToken.enabled ->
+                                        Text(stringResource(R.string.automation_owner_disabled))
+                                    ownerToken != null -> Text(ownerToken.id)
+                                }
+                            },
+                            overlineContent = { Text(stringResource(R.string.automation_owner)) },
+                            trailingContent = if (ownerMissing) {
+                                {
+                                    TextButton(
+                                        onClick = viewModel::requestReassign,
+                                        modifier = Modifier.testTag("automation_detail:reassign"),
+                                    ) {
+                                        Text(stringResource(R.string.automation_reassign))
+                                    }
+                                }
+                            } else {
+                                null
+                            },
+                            modifier = Modifier.testTag("automation_detail:owner"),
+                        )
+                    }
                     item(key = "steps") {
                         SectionHeader(R.string.automation_actions)
                         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -387,6 +425,40 @@ fun AutomationDetailRoute(
             tag = "automation_detail:dialog_delete",
             confirm = viewModel::confirmDelete,
             dismiss = viewModel::dismissDelete,
+        )
+    }
+    if (state.reassignDialog) {
+        val enabledTokens = state.tokens.filter { it.enabled }
+        AlertDialog(
+            onDismissRequest = viewModel::dismissReassign,
+            modifier = Modifier.testTag("automation_detail:reassign_dialog"),
+            title = { Text(stringResource(R.string.automation_reassign_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.automation_reassign_body))
+                    if (enabledTokens.isEmpty()) {
+                        Text(stringResource(R.string.automation_reassign_empty))
+                    } else {
+                        enabledTokens.forEach { token ->
+                            TextButton(
+                                onClick = { viewModel.reassign(token.id) },
+                                modifier = Modifier.fillMaxWidth()
+                                    .testTag("automation_detail:reassign:${token.id}"),
+                            ) {
+                                Text(token.name)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = viewModel::dismissReassign,
+                    modifier = Modifier.testTag("automation_detail:reassign_cancel"),
+                ) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
         )
     }
 }

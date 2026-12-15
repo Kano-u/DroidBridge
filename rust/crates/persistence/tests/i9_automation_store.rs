@@ -19,6 +19,7 @@ fn automation(id: u64, revision: u64) -> Automation {
     Automation {
         automation_id: uuid(id),
         name: format!("automation-{id}"),
+        owner_token_id: None,
         enabled: true,
         trigger: AutomationTrigger::Interval { every_ms: 60_000 },
         action: AutomationAction::Delay { duration_ms: 1 },

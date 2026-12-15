@@ -57,6 +57,10 @@ fn schema_bundle() -> SchemaBundle {
     schemas.insert("result.automation.save", schema_for!(Automation));
     schemas.insert("result.automation.set_enabled", schema_for!(Automation));
     schemas.insert("result.automation.run", schema_for!(AutomationRunResult));
+    schemas.insert(
+        "result.automation.reassign_owner",
+        schema_for!(Automation),
+    );
     schemas.insert("result.command.run", schema_for!(CommandResult));
     schemas.insert("result.command.run.accepted", schema_for!(TaskAccepted));
     schemas.insert("result.context.catalog", schema_for!(ContextCatalogResult));
@@ -224,6 +228,10 @@ pub fn result_schema_bindings() -> Value {
         ),
         ("automation.delete", vec!["result.automation.delete"]),
         ("automation.run", vec!["result.automation.run"]),
+        (
+            "automation.reassign_owner",
+            vec!["result.automation.reassign_owner"],
+        ),
         ("task_control.list", vec!["result.task_control.list"]),
         ("task_control.get", vec!["result.task_control.snapshot"]),
         ("task_control.cancel", vec!["result.task_control.snapshot"]),

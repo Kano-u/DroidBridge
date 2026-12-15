@@ -2,7 +2,7 @@
 //! that frames them; initialization-based clients of the 2025 revisions are served alongside. The facade owns no Task, Automation, capability or host truth: every tool call
 //! and resource query goes to the currently authoritative Runtime through [`McpHost`].
 
-use crate::{PortFuture, command::new_uuid};
+use crate::{Caller, PortFuture, ToolPermission, command::new_uuid};
 use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
@@ -429,8 +429,8 @@ impl<H: McpHost> McpFacade<H> {
         })
     }
 
-    /// Handles one HTTP request against the token currently committed by the settings owner.
-    pub async fn handle(&self, request: McpRequest, accepted_token: &str) -> McpResponse {
+    /// Handles one local loopback request whose bearer was authenticated by the listener.
+    pub async fn handle(&self, request: McpRequest, caller: Caller) -> McpResponse {
         if request.method != "POST" {
             return McpResponse {
                 status: 405,
@@ -443,13 +443,7 @@ impl<H: McpHost> McpFacade<H> {
                 body: None,
             };
         }
-        if !bearer_matches(&request, accepted_token) {
-            return McpResponse {
-                status: 401,
-                body: None,
-            };
-        }
-        self.handle_protocol(request).await
+        self.handle_protocol(request, caller).await
     }
 
     /// Handles an authenticated tunnel request after the control-plane transport has admitted it.
@@ -460,10 +454,10 @@ impl<H: McpHost> McpFacade<H> {
                 body: None,
             };
         }
-        self.handle_protocol(request).await
+        self.handle_protocol(request, Caller::full()).await
     }
 
-    async fn handle_protocol(&self, request: McpRequest) -> McpResponse {
+    async fn handle_protocol(&self, request: McpRequest, caller: Caller) -> McpResponse {
         if !content_type_is_json(&request) {
             return McpResponse {
                 status: 415,
@@ -523,15 +517,15 @@ impl<H: McpHost> McpFacade<H> {
             Some(_) => return rpc_error(200, id, INVALID_REQUEST, "Invalid Request", None),
         };
         if legacy {
-            return self.handle_legacy(id, method, &params).await;
+            return self.handle_legacy(id, method, &params, caller).await;
         }
         if let Err(response) = validate_metadata_headers(&request, &id, method, &params) {
             return response;
         }
         match method.as_str() {
             "server/discover" => self.discover(id, &params),
-            "tools/list" => self.list_tools(id, &params),
-            "tools/call" => self.call_tool(id, &params, false).await,
+            "tools/list" => self.list_tools(id, &params, &caller),
+            "tools/call" => self.call_tool(id, &params, false, &caller).await,
             "resources/list" => self.list_resources(id, &params).await,
             "resources/read" => self.read_resource(id, &params, false).await,
             _ => rpc_error(404, id, METHOD_NOT_FOUND, "Method not found", None),
@@ -546,15 +540,14 @@ impl<H: McpHost> McpFacade<H> {
         id: Value,
         method: &str,
         params: &Map<String, Value>,
+        caller: Caller,
     ) -> McpResponse {
         let response = match method {
             "initialize" => return self.initialize(id, params),
             "ping" => return rpc_result(id, json!({})),
-            "tools/list" => self.list_tools(id, params),
-            "tools/call" => self.call_tool(id, params, true).await,
-            "resources/list" => self.list_resources(id, params).await,
-            "resources/read" => self.read_resource(id, params, true).await,
-            _ => return rpc_error(200, id, METHOD_NOT_FOUND, "Method not found", None),
+            "tools/list" => self.list_tools(id, params, &caller),
+            "tools/call" => self.call_tool(id, params, true, &caller).await,
+            _ => rpc_error(200, id, METHOD_NOT_FOUND, "Method not found", None),
         };
         legacy_projection(response, method == "tools/list")
     }
@@ -610,7 +603,12 @@ impl<H: McpHost> McpFacade<H> {
         )
     }
 
-    fn list_tools(&self, id: Value, params: &Map<String, Value>) -> McpResponse {
+    fn list_tools(
+        &self,
+        id: Value,
+        params: &Map<String, Value>,
+        caller: &Caller,
+    ) -> McpResponse {
         if !only_keys(params, &["_meta", "cursor"]) {
             return invalid_params(id, field_detail("params", "expected only _meta and cursor"));
         }
@@ -622,11 +620,27 @@ impl<H: McpHost> McpFacade<H> {
                 return invalid_params(id, field_detail("params.cursor", "no such page"));
             }
         }
+        let tools = self
+            .tools
+            .as_array()
+            .map(|tools| {
+                tools
+                    .iter()
+                    .filter(|tool| {
+                        tool.get("name")
+                            .and_then(Value::as_str)
+                            .and_then(ToolPermission::for_tool)
+                            .is_some_and(|permission| caller.permissions.contains(permission))
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
         rpc_result(
             id,
             json!({
                 "resultType": "complete",
-                "tools": self.tools,
+                "tools": tools,
                 "ttlMs": 0,
                 "cacheScope": "private",
                 "_meta": self.server_meta(),
@@ -634,7 +648,13 @@ impl<H: McpHost> McpFacade<H> {
         )
     }
 
-    async fn call_tool(&self, id: Value, params: &Map<String, Value>, legacy: bool) -> McpResponse {
+    async fn call_tool(
+        &self,
+        id: Value,
+        params: &Map<String, Value>,
+        legacy: bool,
+        caller: &Caller,
+    ) -> McpResponse {
         // Only the stateless revision carries `_meta` on every request.
         let (shaped, expected) = if legacy {
             (
@@ -656,6 +676,25 @@ impl<H: McpHost> McpFacade<H> {
         else {
             return invalid_params(id, field_detail("params.name", "not an advertised tool"));
         };
+        let Some(permission) = ToolPermission::for_tool(name) else {
+            return self.tool_failure(
+                id,
+                name,
+                ErrorCode::PermissionDenied,
+                "the tool has no permission mapping",
+            );
+        };
+        if !caller.permissions.contains(permission) {
+            return self.tool_failure(
+                id,
+                name,
+                ErrorCode::PermissionDenied,
+                &format!(
+                    "missing tool permission: {}",
+                    permission.as_str()
+                ),
+            );
+        }
         let Some(arguments) = params["arguments"]
             .as_object()
             .filter(|arguments| only_keys(arguments, &["action", "input"]))
@@ -733,11 +772,14 @@ impl<H: McpHost> McpFacade<H> {
                 ),
             );
         }
-        let envelope = json!({
+        let mut envelope = json!({
             "protocol_version": 1,
             "request_id": request_id,
             "payload": Value::Object(payload),
         });
+        if let Some(token_id) = &caller.token_id {
+            envelope["caller"] = json!({ "token_id": token_id });
+        }
         let Ok(encoded) = serde_json::to_vec(&envelope) else {
             return self.tool_failure(
                 id,
@@ -1603,7 +1645,7 @@ fn single_header<'a>(request: &'a McpRequest, name: &str) -> Option<&'a str> {
 
 /// The Host must name loopback, which defeats DNS rebinding. Its port is whatever the client
 /// dialled, which differs from the listening port behind `adb forward tcp:<other> tcp:<port>`.
-fn host_is_loopback(request: &McpRequest) -> bool {
+pub(crate) fn host_is_loopback(request: &McpRequest) -> bool {
     let Some(host) = single_header(request, "host") else {
         return false;
     };
@@ -1615,7 +1657,7 @@ fn host_is_loopback(request: &McpRequest) -> bool {
     name.eq_ignore_ascii_case("127.0.0.1") || name.eq_ignore_ascii_case("localhost")
 }
 
-fn origin_is_loopback(request: &McpRequest) -> bool {
+pub(crate) fn origin_is_loopback(request: &McpRequest) -> bool {
     match header_values(request, "origin").as_slice() {
         [] => true,
         [origin] => origin
@@ -1631,6 +1673,12 @@ fn origin_is_loopback(request: &McpRequest) -> bool {
     }
 }
 
+/// The bearer secret of one request, if it carries exactly one well-formed Authorization header.
+pub(crate) fn bearer_token(request: &McpRequest) -> Option<&str> {
+    single_header(request, "authorization").and_then(|value| value.strip_prefix("Bearer "))
+}
+
+#[allow(dead_code)]
 fn bearer_matches(request: &McpRequest, accepted_token: &str) -> bool {
     let Some(token) =
         single_header(request, "authorization").and_then(|value| value.strip_prefix("Bearer "))

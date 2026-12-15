@@ -29,6 +29,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -99,9 +100,36 @@ class DaemonConnection(
     override suspend fun setMcpEnabled(enabled: Boolean): String =
         request("mcp_set_enabled", buildJsonObject { put("enabled", enabled) }).toString()
 
-    override suspend fun rotateMcpToken(): String = request("mcp_rotate_token").toString()
+    override suspend fun mcpTokens(): String = request("mcp_token_list").toString()
 
-    override suspend fun revealMcpToken(): String = request("mcp_reveal_token").toString()
+    override suspend fun createMcpToken(name: String, permissions: Set<String>): String =
+        request(
+            "mcp_token_create",
+            buildJsonObject {
+                put("name", name)
+                put("permissions", buildJsonArray { permissions.sorted().forEach { add(JsonPrimitive(it)) } })
+            },
+        ).toString()
+
+    override suspend fun updateMcpToken(id: String, name: String, permissions: Set<String>, enabled: Boolean): String =
+        request(
+            "mcp_token_update",
+            buildJsonObject {
+                put("id", id)
+                put("name", name)
+                put("permissions", buildJsonArray { permissions.sorted().forEach { add(JsonPrimitive(it)) } })
+                put("enabled", enabled)
+            },
+        ).toString()
+
+    override suspend fun deleteMcpToken(id: String): String =
+        request("mcp_token_delete", buildJsonObject { put("id", id) }).toString()
+
+    override suspend fun rotateMcpToken(tokenId: String): String =
+        request("mcp_rotate_token", buildJsonObject { put("token_id", tokenId) }).toString()
+
+    override suspend fun revealMcpToken(tokenId: String): String =
+        request("mcp_reveal_token", buildJsonObject { put("token_id", tokenId) }).toString()
 
     override suspend fun tunnelSettings(): String = request("tunnel_settings").toString()
 

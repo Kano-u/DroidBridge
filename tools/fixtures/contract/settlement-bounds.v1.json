@@ -114,6 +114,10 @@
     },
     {
       "maximum_escaped_terminal_bytes": 262144,
+      "operation": "automation.reassign_owner"
+    },
+    {
+      "maximum_escaped_terminal_bytes": 262144,
       "operation": "task_control.list"
     },
     {

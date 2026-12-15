@@ -15,12 +15,16 @@ import java.io.File
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import com.droidbridge.ui.product.automation.AutomationRepository
+import com.droidbridge.ui.product.mcp.McpSettingsReplies
 import com.droidbridge.ui.product.settings.AppSettings
 
 class AppGraph(application: Application) {
     val settings = AppSettings(application)
     val client = DroidBridgeClient(application)
-    val automations = AutomationRepository(submit = { envelope -> client.submit(envelope) })
+    val automations = AutomationRepository(
+        submit = { envelope -> client.submit(envelope) },
+        loadTokens = { client.mcpTokens().let(McpSettingsReplies::tokens).orEmpty() },
+    )
     val tasks = TaskRepository(submit = { envelope -> client.submit(envelope) })
 
     /** The App-owned canonical base whose S-SEC-005 fault files the default process reads directly. */

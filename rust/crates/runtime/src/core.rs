@@ -6,7 +6,8 @@ use crate::{
     PersistencePort, RESERVE_FLOOR_BYTES, RETAINED_MUTATION_RECORD_BYTES,
     RETAINED_RESULT_LIMIT_BYTES, RecoveryProof, RetainedMutationRecord, RuntimeState,
     STORE_LIMIT_BYTES, SYNCHRONOUS_RECORD_BYTES, SynchronousExecutionRecord,
-    SynchronousExecutionState, TASK_RECORD_BYTES, TaskOrigin, TaskRecord,
+    SynchronousExecutionState, TASK_RECORD_BYTES, TaskOrigin, TaskRecord, TokenAccess,
+    FullTokenAccess,
 };
 use chrono::DateTime;
 use contract::{
@@ -82,6 +83,7 @@ pub struct RuntimeCore<P, A, E, C, H> {
     canonical_changes: Arc<Notify>,
     /// The last canonical write failed and none has succeeded since.
     store_failed: Arc<AtomicBool>,
+    token_access: Arc<dyn TokenAccess>,
 }
 
 impl<P, A, E, C, H> Clone for RuntimeCore<P, A, E, C, H> {
@@ -100,6 +102,7 @@ impl<P, A, E, C, H> Clone for RuntimeCore<P, A, E, C, H> {
             automation_cancellations: Arc::clone(&self.automation_cancellations),
             canonical_changes: Arc::clone(&self.canonical_changes),
             store_failed: Arc::clone(&self.store_failed),
+            token_access: Arc::clone(&self.token_access),
         }
     }
 }
@@ -133,7 +136,19 @@ where
             automation_cancellations: Arc::new(StdMutex::new(BTreeMap::new())),
             canonical_changes: Arc::new(Notify::new()),
             store_failed: Arc::new(AtomicBool::new(false)),
+            token_access: Arc::new(FullTokenAccess),
         }
+    }
+
+    /// Injects the read-only owner-token permission source shared with the local MCP directory.
+    pub fn with_token_access(mut self, access: Arc<dyn TokenAccess>) -> Self {
+        self.token_access = access;
+        self
+    }
+
+    /// The current owner-token permission source; it never exposes token secrets.
+    pub(crate) fn token_access(&self) -> Arc<dyn TokenAccess> {
+        Arc::clone(&self.token_access)
     }
 
     /// Writes the current canonical state unchanged once the last write failed, proving the store

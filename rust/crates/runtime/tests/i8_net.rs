@@ -3330,6 +3330,7 @@ fn event_automation(name: &str, r#match: Option<BTreeMap<String, ScalarValue>>) 
     Automation {
         automation_id: uuid(0x8200_0000, 1),
         name: "default-network-watch".to_owned(),
+        owner_token_id: None,
         enabled: true,
         trigger: AutomationTrigger::Event {
             name: name.to_owned(),

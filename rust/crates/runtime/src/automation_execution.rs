@@ -3,6 +3,7 @@
 //! container Task always advance together.
 
 use crate::{
+    access::{owner_access_for, OwnerAccess, TokenAccess, ToolPermission},
     ArtifactPort, AutomationRecord, CapabilityPort, CapabilitySnapshot, ExecutionPort,
     HostControlPort, PersistencePort, RESERVE_FLOOR_BYTES, RuntimeCore, RuntimeState,
     STORE_LIMIT_BYTES, TASK_RECORD_BYTES, TaskOrigin, TaskRecord, format_instant,
@@ -36,6 +37,7 @@ pub struct AdmittedAutomationExecution {
     pub summary: AutomationExecutionSummary,
     pub trigger: AutomationTrigger,
     pub action: AutomationAction,
+    pub owner_token_id: Option<String>,
     pub trigger_facts: BTreeMap<String, ScalarValue>,
 }
 
@@ -75,8 +77,9 @@ where
         timestamp: String,
     ) -> Result<AutomationAdmission, DomainError> {
         let wall_now = timestamp_instant(&timestamp)?;
+        let access = self.token_access();
         self.state_transition(|state, capability| {
-            admit_due(state, capability, automation_id, &timestamp, wall_now)
+            admit_due(state, capability, access.as_ref(), automation_id, &timestamp, wall_now)
         })
         .await
     }
@@ -101,8 +104,9 @@ where
         automation_id: &AutomationId,
         timestamp: String,
     ) -> Result<AutomationAdmission, DomainError> {
+        let access = self.token_access();
         self.state_transition(|state, capability| {
-            admit_requested(state, capability, automation_id, &timestamp)
+            admit_requested(state, capability, access.as_ref(), automation_id, &timestamp)
         })
         .await
     }
@@ -214,11 +218,12 @@ where
                     .collect::<Vec<_>>())
             })
             .await?;
+        let access = self.token_access();
         let mut admissions = Vec::with_capacity(candidates.len());
         for automation_id in candidates {
             admissions.push(
                 self.state_transition(|state, capability| {
-                    admit_event(state, capability, &automation_id, event, &facts, &timestamp)
+                    admit_event(state, capability, access.as_ref(), &automation_id, event, &facts, &timestamp)
                 })
                 .await?,
             );
@@ -230,6 +235,7 @@ where
 fn admit_due(
     state: &mut RuntimeState,
     capability: &CapabilitySnapshot,
+    access: &dyn TokenAccess,
     automation_id: &AutomationId,
     timestamp: &str,
     wall_now: DateTime<Utc>,
@@ -260,6 +266,11 @@ fn admit_due(
         .ok()
         .flatten()
         .map(format_instant);
+    let (owner_denied, changed) =
+        owner_admission(&mut state.automations[index], access, timestamp);
+    if let Some(admission) = owner_denied {
+        return Ok((admission, changed));
+    }
     let execution = match create_execution(
         state,
         capability,
@@ -281,6 +292,7 @@ fn admit_due(
 fn admit_requested(
     state: &mut RuntimeState,
     capability: &CapabilitySnapshot,
+    access: &dyn TokenAccess,
     automation_id: &AutomationId,
     timestamp: &str,
 ) -> Result<(AutomationAdmission, bool), DomainError> {
@@ -289,10 +301,16 @@ fn admit_requested(
     }) else {
         return Ok((AutomationAdmission::NotDue, false));
     };
-    state.automations[index].run_requested_at = None;
     if state.automations[index].deleted_at.is_some() {
+        state.automations[index].run_requested_at = None;
         return Ok((AutomationAdmission::NotDue, true));
     }
+    let (owner_denied, changed) =
+        owner_admission(&mut state.automations[index], access, timestamp);
+    if let Some(admission) = owner_denied {
+        return Ok((admission, changed));
+    }
+    state.automations[index].run_requested_at = None;
     if state.automations[index].active_execution_id.is_some() {
         return Ok((AutomationAdmission::BusyDropped, true));
     }
@@ -319,6 +337,7 @@ fn admit_requested(
 fn admit_event(
     state: &mut RuntimeState,
     capability: &CapabilitySnapshot,
+    access: &dyn TokenAccess,
     automation_id: &AutomationId,
     event: &str,
     facts: &BTreeMap<String, ScalarValue>,
@@ -329,6 +348,11 @@ fn admit_event(
     }) else {
         return Ok((AutomationAdmission::NotDue, false));
     };
+    let (owner_denied, changed) =
+        owner_admission(&mut state.automations[index], access, timestamp);
+    if let Some(admission) = owner_denied {
+        return Ok((admission, changed));
+    }
     if state.automations[index].active_execution_id.is_some() {
         return Ok((AutomationAdmission::BusyDropped, false));
     }
@@ -355,6 +379,43 @@ fn admission_rejection(error: &DomainError) -> bool {
         error.code,
         ErrorCode::ResourceLimit | ErrorCode::CapabilityUnavailable
     )
+}
+
+/// Resolves the Automation owner's current access before admission. Missing owners are disabled
+/// and retained; a disabled owner preserves the definition for resumption; active owners need the
+/// automation group before any step runs.
+fn owner_admission(
+    record: &mut AutomationRecord,
+    access: &dyn TokenAccess,
+    timestamp: &str,
+) -> (Option<AutomationAdmission>, bool) {
+    let Some(owner) = record.automation.owner_token_id.as_deref() else {
+        return (None, false);
+    };
+    match owner_access_for(access, owner) {
+        OwnerAccess::Active(permissions) => {
+            if permissions.contains(ToolPermission::Automation) {
+                (None, false)
+            } else {
+                (
+                    Some(AutomationAdmission::Rejected(DomainError::new(
+                        ErrorCode::PermissionDenied,
+                        "Automation owner token lacks automation permission",
+                    ))),
+                    false,
+                )
+            }
+        }
+        OwnerAccess::Disabled => (Some(AutomationAdmission::NotDue), false),
+        OwnerAccess::Missing => {
+            record.automation.enabled = false;
+            record.automation.revision = record.automation.revision.saturating_add(1);
+            record.automation.updated_at = timestamp.to_owned();
+            record.next_due_at = None;
+            record.run_requested_at = None;
+            (Some(AutomationAdmission::NotDue), true)
+        }
+    }
 }
 
 fn accepts_event(
@@ -477,6 +538,7 @@ fn create_execution(
         summary,
         trigger: automation.trigger,
         action: automation.action,
+        owner_token_id: automation.owner_token_id,
         trigger_facts,
     })
 }
